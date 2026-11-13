@@ -55,6 +55,7 @@ export const nodeColumnName = {
   totalCpuCores: "totalCpuCores",
   totalCpuMemoryBytes: "TotalCpuMemoryBytes",
   allocatedCpuCores: "allocatedCpuCores",
+  unallocatedCpuCores: "unallocatedCpuCores",
   allocatedCpuMemoryBytes: "allocatedCpuMemoryBytes",
   pods: "pods",
   readyTotalGPU: "readyTotalGPU",
@@ -70,6 +71,7 @@ enum ENodeColumnLabel {
   TotalCpuCores = "CPU (Cores)",
   TotalCpuMemoryBytes = "CPU memory",
   AllocatedCpuCores = "Allocated CPU (Cores)",
+  UnallocatedCpuCores = "Unallocated CPU (Cores)",
   AllocatedCpuMemoryBytes = "Allocated CPU memory",
   Status = "Status",
   NodePool = "Node Pool",
@@ -232,6 +234,20 @@ const nodeV2IndexColumns: Record<string, ITableColumn> = {
     align: "left",
     hideFilter: true,
   },
+  // Capacity minus active-pod CPU requests; not scheduler-equivalent schedulable CPU (no allocatable/overhead accounting).
+  unallocatedCpuCores: {
+    name: nodeColumnName.unallocatedCpuCores,
+    label: ENodeColumnLabel.UnallocatedCpuCores,
+    field: (node: INodeTable): string => {
+      const total = node.additionalFields?.totalCpuCores;
+      const allocated = node.additionalFields?.allocatedCpuCores;
+      if (!Number.isFinite(total) || !Number.isFinite(allocated)) return "-";
+      return tableFormatUtil.getFormattedNumberOrDefault(Math.max(0, (total as number) - (allocated as number)));
+    },
+    sortable: false,
+    align: "left",
+    hideFilter: true,
+  },
   allocatedCpuMemoryBytes: {
     name: nodeColumnName.allocatedCpuMemoryBytes,
     label: ENodeColumnLabel.AllocatedCpuMemoryBytes,
@@ -308,6 +324,7 @@ export const nodeIndexColumns: ITableColumn[] = [
   { ...nodeV2IndexColumns.totalCpuCores, display: true },
   { ...nodeV2IndexColumns.totalCpuMemoryBytes, display: true },
   { ...nodeV2IndexColumns.allocatedCpuCores, display: true },
+  { ...nodeV2IndexColumns.unallocatedCpuCores, display: true },
   { ...nodeV2IndexColumns.allocatedCpuMemoryBytes, display: true },
   { ...nodeV2IndexColumns.pods, display: true },
 ];

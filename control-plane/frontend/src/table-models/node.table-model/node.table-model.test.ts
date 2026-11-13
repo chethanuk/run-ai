@@ -124,6 +124,7 @@ describe("node.table-model - CSV export flow (nodeIndexColumns via tableUtil.exp
       "CPU (Cores)",
       "CPU memory",
       "Allocated CPU (Cores)",
+      "Unallocated CPU (Cores)",
       "Allocated CPU memory",
     ]);
 
@@ -139,5 +140,28 @@ describe("node.table-model - CSV export flow (nodeIndexColumns via tableUtil.exp
     expect(cellByLabel("Fully free GPU devices")).toBe("1");
     expect(cellByLabel("CPU (Cores)")).toBe("32.00"); // via tableFormatUtil.getFormattedNumberOrDefault
     expect(cellByLabel("Allocated CPU (Cores)")).toBe("8.00"); // via tableFormatUtil.getFormattedNumberOrDefault
+  });
+
+  it.each([
+    { scenario: "known capacity and requests", totalCpuCores: 16, allocatedCpuCores: 6, expected: "10.00" },
+    { scenario: "fully allocated shows zero", totalCpuCores: 6, allocatedCpuCores: 6, expected: "0.00" },
+    { scenario: "over-allocated clamps to zero", totalCpuCores: 16, allocatedCpuCores: 18, expected: "0.00" },
+    { scenario: "missing total", totalCpuCores: undefined, allocatedCpuCores: 6, expected: "-" },
+    { scenario: "missing allocated", totalCpuCores: 16, allocatedCpuCores: null, expected: "-" },
+    { scenario: "NaN total", totalCpuCores: NaN, allocatedCpuCores: 6, expected: "-" },
+    { scenario: "infinite total", totalCpuCores: Infinity, allocatedCpuCores: 6, expected: "-" },
+    { scenario: "infinite allocated", totalCpuCores: 16, allocatedCpuCores: -Infinity, expected: "-" },
+  ])("shows unallocated CPU right after allocated CPU: $scenario", ({ totalCpuCores, allocatedCpuCores, expected }) => {
+    const sized = {
+      ...node,
+      additionalFields: { ...node.additionalFields, totalCpuCores, allocatedCpuCores },
+    } as INodeTable;
+
+    tableUtil.exportTableAsCsv("nodes", [sized], nodeIndexColumns);
+
+    const { header, row } = getCsvRow();
+    const index = header.indexOf("Unallocated CPU (Cores)");
+    expect(index).toBe(header.indexOf("Allocated CPU (Cores)") + 1);
+    expect(row.at(index)).toBe(expected);
   });
 });
