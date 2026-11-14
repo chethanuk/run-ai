@@ -28,6 +28,7 @@
 
       <runai-tab-panels v-else-if="dataSource" v-model="tab">
         <runai-tab-panel class="q-pa-none" :name="EDataSourceDrawerTabs.details">
+          <pvc-provisioning-notice v-if="supportsEventHistory" :pvc-id="dataSource.meta.id" />
           <pvc-details-tab :pvc="dataSource" :storage-class-spec="storageClassSpec" />
         </runai-tab-panel>
         <runai-tab-panel class="q-pa-none" :name="EDataSourceDrawerTabs.eventHistory">
@@ -49,6 +50,7 @@ import { RunaiStatus } from "@/components/common/runai-status";
 import { RunaiDrawerNoData } from "@/components/common/runai-drawer-no-data";
 import { PvcDetailsTab } from "@/components/data-source/data-source-drawer-content/pvc-details-tab/";
 import { PvcEventHistoryTab } from "@/components/data-source/data-source-drawer-content/pvc-event-history-tab/";
+import { PvcProvisioningNotice } from "@/components/data-source/pvc/pvc-provisioning-notice";
 import { RunaiDefaultLoader } from "@/components/common/runai-default-loader";
 // MODELS
 import type { AssetKind, DatasourceListResponseEntry } from "@/swagger-models/assets-service-client";
@@ -77,6 +79,7 @@ export default defineComponent({
     RunaiDefaultLoader,
     PvcDetailsTab,
     PvcEventHistoryTab,
+    PvcProvisioningNotice,
     RunaiTab,
     RunaiTabPanels,
     RunaiTabPanel,
