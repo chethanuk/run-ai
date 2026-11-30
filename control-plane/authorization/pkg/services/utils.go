@@ -49,6 +49,7 @@ var ResourceTypesDisplayName = map[api.ResourceType]string{
 	api.RESOURCETYPE_INFERENCES:                   "Inferences",
 	api.RESOURCETYPE_WORKSPACES:                   "Workspaces",
 	api.RESOURCETYPE_TRAININGS:                    "Trainings",
+	api.RESOURCETYPE_WORKFLOWS:                    "Workflows",
 	api.RESOURCETYPE_ENVIRONMENTS:                 "Environments",
 	api.RESOURCETYPE_PVC_ASSETS:                   "Data sources",
 	api.RESOURCETYPE_GIT_ASSETS:                   "Data sources",
@@ -104,6 +105,7 @@ var ResourceTypesGroupId = map[api.ResourceType]api.ResourceTypeGroupId{
 	api.RESOURCETYPE_WORKSPACES:                   api.RESOURCETYPEGROUPID_WORKLOAD,
 	api.RESOURCETYPE_WORKLOAD_PROPERTIES:          api.RESOURCETYPEGROUPID_WORKLOAD,
 	api.RESOURCETYPE_TRAININGS:                    api.RESOURCETYPEGROUPID_WORKLOAD,
+	api.RESOURCETYPE_WORKFLOWS:                    api.RESOURCETYPEGROUPID_WORKLOAD,
 	api.RESOURCETYPE_APPLICATIONS:                 api.RESOURCETYPEGROUPID_WORKLOAD,
 	api.RESOURCETYPE_ENVIRONMENTS:                 api.RESOURCETYPEGROUPID_WORKLOAD_ASSET,
 	api.RESOURCETYPE_PVC_ASSETS:                   api.RESOURCETYPEGROUPID_WORKLOAD_ASSET,
@@ -172,6 +174,13 @@ func AccessRuleDaoToApi(accessRule *models.AccessRule) api.AccessRule {
 	}
 }
 
+func clusterRoleOptional(role *models.Role, predefinedRole *models.Role) bool {
+	if predefinedRole == nil {
+		return role.Custom || ptr.Deref(role.NoClusterPermissions, false)
+	}
+	return ptr.Deref(predefinedRole.NoClusterPermissions, false)
+}
+
 func AccessRuleDaoToSyncApi(accessRule *models.AccessRule, predefinedRole *models.Role) api.AccessRuleSync {
 	var preDefinedRoleApi *api.AccessRuleSyncAllOfPredefinedRole = nil
 	if predefinedRole != nil {
@@ -182,22 +191,23 @@ func AccessRuleDaoToSyncApi(accessRule *models.AccessRule, predefinedRole *model
 	}
 
 	return api.AccessRuleSync{
-		ScopeId:        accessRule.ScopeId,
-		ScopeType:      accessRule.ScopeType,
-		ScopeName:      accessRule.ScopeName,
-		SubjectId:      accessRule.SubjectId,
-		SubjectType:    accessRule.SubjectType,
-		RoleId:         int32(accessRule.RoleID),
-		RoleName:       accessRule.Role.Name,
-		Id:             int32(accessRule.ID),
-		CreatedAt:      accessRule.CreatedAt,
-		UpdatedAt:      accessRule.UpdatedAt,
-		DeletedAt:      dbmodels.GormDeletedAtToNullableTime(accessRule.DeletedAt),
-		CreatedBy:      accessRule.CreatedBy,
-		TenantId:       int32(accessRule.TenantId),
-		ClusterId:      accessRule.ClusterUuid,
-		PredefinedRole: preDefinedRoleApi,
-		IsDeleting:     accessRule.Phase == string(api.ACCESSRULEPHASE_DELETING),
+		ScopeId:             accessRule.ScopeId,
+		ScopeType:           accessRule.ScopeType,
+		ScopeName:           accessRule.ScopeName,
+		SubjectId:           accessRule.SubjectId,
+		SubjectType:         accessRule.SubjectType,
+		RoleId:              int32(accessRule.RoleID),
+		RoleName:            accessRule.Role.Name,
+		Id:                  int32(accessRule.ID),
+		CreatedAt:           accessRule.CreatedAt,
+		UpdatedAt:           accessRule.UpdatedAt,
+		DeletedAt:           dbmodels.GormDeletedAtToNullableTime(accessRule.DeletedAt),
+		CreatedBy:           accessRule.CreatedBy,
+		TenantId:            int32(accessRule.TenantId),
+		ClusterId:           accessRule.ClusterUuid,
+		PredefinedRole:      preDefinedRoleApi,
+		ClusterRoleOptional: clusterRoleOptional(&accessRule.Role, predefinedRole),
+		IsDeleting:          accessRule.Phase == string(api.ACCESSRULEPHASE_DELETING),
 	}
 }
 

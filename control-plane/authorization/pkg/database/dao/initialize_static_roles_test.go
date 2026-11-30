@@ -88,17 +88,18 @@ var _ = Describe("Initialize static roles and permission sets tests", Ordered, f
 		})
 
 		It("test after init that new roles have permission set", func() {
-			// before second run - System administrator has 30 permission sets
+			// before second run - System administrator has 31 permission sets
 			roles, err := DbGetRoles(context.Background(), "", 100, 0, "", "", nil, "", false)
 			Expect(err).To(BeNil())
 			for _, role := range *roles {
 				if role.Name == "System administrator" {
-					Expect(len(*role.PermissionSets)).To(Equal(30))
+					Expect(len(*role.PermissionSets)).To(Equal(31))
 					for _, permission := range role.Permissions {
 						switch permission.ResourceType {
 						case api.RESOURCETYPE_WORKLOADS,
 							api.RESOURCETYPE_WORKSPACES,
 							api.RESOURCETYPE_TRAININGS,
+							api.RESOURCETYPE_WORKFLOWS,
 							api.RESOURCETYPE_INFERENCES,
 							api.RESOURCETYPE_WORKLOAD_PROPERTIES,
 							api.RESOURCETYPE_PROJECT:
@@ -138,6 +139,7 @@ var _ = Describe("Initialize static roles and permission sets tests", Ordered, f
 						case api.RESOURCETYPE_WORKLOADS,
 							api.RESOURCETYPE_WORKSPACES,
 							api.RESOURCETYPE_TRAININGS,
+							api.RESOURCETYPE_WORKFLOWS,
 							api.RESOURCETYPE_INFERENCES,
 							api.RESOURCETYPE_WORKLOAD_PROPERTIES,
 							api.RESOURCETYPE_PROJECT:
@@ -443,5 +445,24 @@ var _ = Describe("System administrator cluster-config under CSP", func() {
 			}
 		}
 		Expect(found).To(BeTrue(), "Cluster config read should grant a cluster-config permission")
+	})
+})
+
+var _ = Describe("Installer service account role", func() {
+	// The installer service account is limited to reading cluster config (#5520).
+	It("holds only the Cluster config read permission set", func() {
+		Expect(static_roles.InstallerServiceAccount.PermissionSets).NotTo(BeNil())
+		Expect(*static_roles.InstallerServiceAccount.PermissionSets).To(HaveLen(1))
+		Expect((*static_roles.InstallerServiceAccount.PermissionSets)[0].Name).To(Equal(static_permission_sets.ClusterConfigRead.Name))
+	})
+
+	It("only references registered permission sets", func() {
+		registered := map[string]bool{}
+		for _, ps := range PermissionSets {
+			registered[ps.Name] = true
+		}
+		for _, ps := range *static_roles.InstallerServiceAccount.PermissionSets {
+			Expect(registered[ps.Name]).To(BeTrue(), "permission set %q must be registered", ps.Name)
+		}
 	})
 })

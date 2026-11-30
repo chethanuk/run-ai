@@ -41,6 +41,7 @@ import (
 // It records the last BatchWorkloads call so tests can assert on it.
 type workloadsMgrMock struct {
 	createResponse *workloads_mgr_api.WorkloadV2
+	createRequest  *workloads_mgr_api.WorkloadV2CreateRequest
 	batchResponse  *workloads_mgr_api.BatchResponse
 	lastAction     workloads_mgr_api.WorkloadsV2BatchAction
 	lastIds        []string
@@ -49,6 +50,7 @@ type workloadsMgrMock struct {
 	getErr         *workloads_mgr_api.Error
 	updateResponse *workloads_mgr_api.WorkloadV2
 	updateErr      *workloads_mgr_api.Error
+	updateRequest  *workloads_mgr_api.WorkloadV2UpdateRequest
 }
 
 func (m *workloadsMgrMock) BatchWorkloads(_ context.Context, batch workloads_mgr_api.WorkloadsV2Batch) (*workloads_mgr_api.BatchResponse, *workloads_mgr_api.Error) {
@@ -65,7 +67,8 @@ func (m *workloadsMgrMock) BatchWorkloads(_ context.Context, batch workloads_mgr
 	return &workloads_mgr_api.BatchResponse{Succeeded: succeeded}, nil
 }
 
-func (m *workloadsMgrMock) CreateWorkloadV2(_ context.Context, _ workloads_mgr_api.WorkloadV2CreateRequest) (*workloads_mgr_api.WorkloadV2, *workloads_mgr_api.Error) {
+func (m *workloadsMgrMock) CreateWorkloadV2(_ context.Context, req workloads_mgr_api.WorkloadV2CreateRequest) (*workloads_mgr_api.WorkloadV2, *workloads_mgr_api.Error) {
+	m.createRequest = &req
 	return m.createResponse, m.returnErr
 }
 
@@ -77,7 +80,8 @@ func (m *workloadsMgrMock) UpdateWorkloadV2(_ context.Context, _ string, _ workl
 	return nil, nil
 }
 
-func (m *workloadsMgrMock) UpdateWorkloadInternal(_ context.Context, _ string, _ workloads_mgr_api.WorkloadV2UpdateRequest) (*workloads_mgr_api.WorkloadV2, *workloads_mgr_api.Error) {
+func (m *workloadsMgrMock) UpdateWorkloadInternal(_ context.Context, _ string, req workloads_mgr_api.WorkloadV2UpdateRequest) (*workloads_mgr_api.WorkloadV2, *workloads_mgr_api.Error) {
+	m.updateRequest = &req
 	return m.updateResponse, m.updateErr
 }
 
