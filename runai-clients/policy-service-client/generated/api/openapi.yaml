@@ -7578,6 +7578,28 @@ components:
       - $ref: '#/components/schemas/ServingConfigurationField'
       nullable: true
       type: object
+    AcceleratorSelection:
+      description: Accelerator resource and optional device model label key for workload
+        placement.
+      example:
+        resourceName: nvidia.com/gpu
+        deviceLabelKey: nvidia.com/gpu.product
+      nullable: true
+      properties:
+        resourceName:
+          description: Kubernetes extended resource name. Defaults to nvidia.com/gpu.
+          example: nvidia.com/gpu
+          nullable: true
+          type: string
+        deviceLabelKey:
+          description: Node label key for gpuType. Defaults to nvidia.com/gpu.product
+            for nvidia.com/gpu. Required when selecting a model for a custom resource.
+            The 63-character limit includes the prefix and slash.
+          example: nvidia.com/gpu.product
+          maxLength: 63
+          nullable: true
+          type: string
+      type: object
     Annotation:
       description: Annotation details to be populated into the container.
       example:
@@ -8276,6 +8298,14 @@ components:
           nullable: true
           type: array
       type: object
+    GpuType:
+      description: Exact device model label value required on the workload's nodes.
+        Only the lowercase value any clears the model restriction.
+      example: NVIDIA-H100-80GB-HBM3
+      maxLength: 63
+      minLength: 1
+      nullable: true
+      type: string
     Image:
       description: "Docker image name. For more information, see [Images](https://kubernetes.io/docs/concepts/containers/images).\
         \ The image name is mandatory for creating a workload."
@@ -9981,6 +10011,8 @@ components:
       type: string
     DistributedInferenceLeaderWorkerDefaultsV2:
       properties:
+        accelerator:
+          $ref: '#/components/schemas/AcceleratorSelection'
         annotations:
           $ref: '#/components/schemas/AnnotationsDefaults'
         args:
@@ -10009,6 +10041,14 @@ components:
           type: boolean
         environmentVariables:
           $ref: '#/components/schemas/EnvironmentVariablesDefaults'
+        gpuType:
+          description: Exact device model label value required on the workload's nodes.
+            Only the lowercase value any clears the model restriction.
+          example: NVIDIA-H100-80GB-HBM3
+          maxLength: 63
+          minLength: 1
+          nullable: true
+          type: string
         image:
           description: "Docker image name. For more information, see [Images](https://kubernetes.io/docs/concepts/containers/images).\
             \ The image name is mandatory for creating a workload."
@@ -10086,6 +10126,14 @@ components:
       nullable: true
       pattern: .*
       type: string
+    LoadAwareRouting:
+      default: false
+      description: "Route requests to the serving port through the endpoint picker,\
+        \ which picks a Pod by load. It can be set only when the workload is created.\
+        \ Requires cluster version 3.1.0 or later, with the inference endpoint controller\
+        \ enabled and an administrator-enabled Gateway on the cluster."
+      nullable: true
+      type: boolean
     NodePools:
       description: A prioritized list of node pools for the scheduler to run the workload
         on. The scheduler will always try to use the first node pool before moving
@@ -10277,6 +10325,10 @@ components:
         properties:
           category:
             $ref: '#/components/schemas/Category'
+          loadAwareRouting:
+            allOf:
+            - $ref: '#/components/schemas/LoadAwareRouting'
+            x-internal: true
           nodePools:
             $ref: '#/components/schemas/NodePools'
           preemptibility:
@@ -11682,6 +11734,8 @@ components:
       - $ref: '#/components/schemas/DistributedInferenceCommonDefaultsV2'
       - nullable: true
         properties:
+          accelerator:
+            $ref: '#/components/schemas/AcceleratorSelection'
           annotations:
             $ref: '#/components/schemas/AnnotationsDefaults'
           args:
@@ -11708,6 +11762,8 @@ components:
             $ref: '#/components/schemas/EnvironmentVariablesDefaults'
           exposedUrls:
             $ref: '#/components/schemas/ExposedUrlsDefaults'
+          gpuType:
+            $ref: '#/components/schemas/GpuType'
           image:
             $ref: '#/components/schemas/Image'
           imagePullPolicy:
@@ -11996,6 +12052,27 @@ components:
           $ref: '#/components/schemas/AutoScalingRules'
         servingConfiguration:
           $ref: '#/components/schemas/ServingConfigurationRules'
+      type: object
+    ArbitraryRules:
+      example:
+        sourceOfRule:
+          scope: project
+          projectId: 3
+        canEdit: true
+        required: true
+      nullable: true
+      properties:
+        sourceOfRule:
+          $ref: '#/components/schemas/SourceOfRule'
+        required:
+          description: Whether this arbitrary object is mandatory. default to false.
+          nullable: true
+          type: boolean
+        canEdit:
+          description: "Whether the value of the field, as a whole, is editable. default\
+            \ to false."
+          nullable: true
+          type: boolean
       type: object
     ItemRules:
       example:
@@ -12539,27 +12616,6 @@ components:
           $ref: '#/components/schemas/ImagePullSecretsRulesAttributes'
         instances:
           $ref: '#/components/schemas/ItemRules'
-      type: object
-    ArbitraryRules:
-      example:
-        sourceOfRule:
-          scope: project
-          projectId: 3
-        canEdit: true
-        required: true
-      nullable: true
-      properties:
-        sourceOfRule:
-          $ref: '#/components/schemas/SourceOfRule'
-        required:
-          description: Whether this arbitrary object is mandatory. default to false.
-          nullable: true
-          type: boolean
-        canEdit:
-          description: "Whether the value of the field, as a whole, is editable. default\
-            \ to false."
-          nullable: true
-          type: boolean
       type: object
     PodAffinityTypeOptions:
       properties:
@@ -13872,6 +13928,8 @@ components:
       type: object
     DistributedInferenceLeaderWorkerRulesV2:
       properties:
+        accelerator:
+          $ref: '#/components/schemas/ArbitraryRules'
         annotations:
           $ref: '#/components/schemas/InstancesRules'
         args:
@@ -13884,6 +13942,8 @@ components:
           $ref: '#/components/schemas/BooleanRules'
         environmentVariables:
           $ref: '#/components/schemas/InstancesRules'
+        gpuType:
+          $ref: '#/components/schemas/StringRules'
         image:
           $ref: '#/components/schemas/StringRules'
         imagePullPolicy:
@@ -14040,6 +14100,10 @@ components:
         properties:
           category:
             $ref: '#/components/schemas/StringRules'
+          loadAwareRouting:
+            allOf:
+            - $ref: '#/components/schemas/BooleanRules'
+            x-internal: true
           nodePools:
             $ref: '#/components/schemas/ArrayRules'
           preemptibility:
@@ -15344,6 +15408,8 @@ components:
       - $ref: '#/components/schemas/DistributedInferenceCommonRulesV2'
       - nullable: true
         properties:
+          accelerator:
+            $ref: '#/components/schemas/ArbitraryRules'
           annotations:
             $ref: '#/components/schemas/InstancesRules'
           args:
@@ -15370,6 +15436,8 @@ components:
             $ref: '#/components/schemas/InstancesRules'
           exposedUrls:
             $ref: '#/components/schemas/ExposedUrlsRules'
+          gpuType:
+            $ref: '#/components/schemas/StringRules'
           image:
             $ref: '#/components/schemas/StringRules'
           imagePullPolicy:
@@ -15748,6 +15816,8 @@ components:
       allOf:
       - nullable: true
         properties:
+          accelerator:
+            $ref: '#/components/schemas/AcceleratorSelection'
           annotations:
             $ref: '#/components/schemas/AnnotationsDefaults'
           args:
@@ -15770,6 +15840,8 @@ components:
             $ref: '#/components/schemas/EnvironmentVariablesDefaults'
           exposedUrls:
             $ref: '#/components/schemas/ExposedUrlsDefaults'
+          gpuType:
+            $ref: '#/components/schemas/GpuType'
           image:
             $ref: '#/components/schemas/Image'
           imagePullPolicy:
@@ -15850,6 +15922,8 @@ components:
       allOf:
       - nullable: true
         properties:
+          accelerator:
+            $ref: '#/components/schemas/ArbitraryRules'
           annotations:
             $ref: '#/components/schemas/InstancesRules'
           args:
@@ -15872,6 +15946,8 @@ components:
             $ref: '#/components/schemas/InstancesRules'
           exposedUrls:
             $ref: '#/components/schemas/ExposedUrlsRules'
+          gpuType:
+            $ref: '#/components/schemas/StringRules'
           image:
             $ref: '#/components/schemas/StringRules'
           imagePullPolicy:
@@ -16910,6 +16986,10 @@ components:
         podAffinity:
           type: Required
           key: key
+        gpuType: NVIDIA-H100-80GB-HBM3
+        accelerator:
+          resourceName: nvidia.com/gpu
+          deviceLabelKey: nvidia.com/gpu.product
         image: python:3.8
         imagePullPolicy: Always
         nodeAffinityRequired:
@@ -17250,6 +17330,8 @@ components:
         category: category
       nullable: true
       properties:
+        accelerator:
+          $ref: '#/components/schemas/AcceleratorSelection'
         annotations:
           $ref: '#/components/schemas/AnnotationsDefaults'
         args:
@@ -17302,6 +17384,14 @@ components:
           $ref: '#/components/schemas/EnvironmentVariablesDefaults'
         exposedUrls:
           $ref: '#/components/schemas/ExposedUrlsDefaults'
+        gpuType:
+          description: Exact device model label value required on the workload's nodes.
+            Only the lowercase value any clears the model restriction.
+          example: NVIDIA-H100-80GB-HBM3
+          maxLength: 63
+          minLength: 1
+          nullable: true
+          type: string
         image:
           description: "Docker image name. For more information, see [Images](https://kubernetes.io/docs/concepts/containers/images).\
             \ The image name is mandatory for creating a workload."
@@ -18181,6 +18271,10 @@ components:
           podAffinity:
             type: Required
             key: key
+          gpuType: NVIDIA-H100-80GB-HBM3
+          accelerator:
+            resourceName: nvidia.com/gpu
+            deviceLabelKey: nvidia.com/gpu.product
           image: python:3.8
           imagePullPolicy: null
           nodeAffinityRequired:
@@ -19276,6 +19370,10 @@ components:
           podAffinity:
             type: Required
             key: key
+          gpuType: NVIDIA-H100-80GB-HBM3
+          accelerator:
+            resourceName: nvidia.com/gpu
+            deviceLabelKey: nvidia.com/gpu.product
           image: python:3.8
           imagePullPolicy: Always
           nodeAffinityRequired:
@@ -20849,6 +20947,24 @@ components:
             - value: value
               displayed: A description of the value.
             required: true
+        gpuType:
+          sourceOfRule:
+            scope: project
+            projectId: 3
+          blocked: true
+          canEdit: true
+          options:
+          - value: value
+            displayed: A description of the value.
+          - value: value
+            displayed: A description of the value.
+          required: true
+        accelerator:
+          sourceOfRule:
+            scope: project
+            projectId: 3
+          canEdit: true
+          required: true
         image:
           sourceOfRule:
             scope: project
@@ -21035,6 +21151,8 @@ components:
           required: true
       nullable: true
       properties:
+        accelerator:
+          $ref: '#/components/schemas/ArbitraryRules'
         annotations:
           $ref: '#/components/schemas/InstancesRules'
         args:
@@ -21055,6 +21173,8 @@ components:
           $ref: '#/components/schemas/InstancesRules'
         exposedUrls:
           $ref: '#/components/schemas/ExposedUrlsRules'
+        gpuType:
+          $ref: '#/components/schemas/StringRules'
         image:
           $ref: '#/components/schemas/StringRules'
         imagePullPolicy:
@@ -22401,6 +22521,24 @@ components:
               - value: value
                 displayed: A description of the value.
               required: true
+          gpuType:
+            sourceOfRule:
+              scope: project
+              projectId: 3
+            blocked: true
+            canEdit: true
+            options:
+            - value: value
+              displayed: A description of the value.
+            - value: value
+              displayed: A description of the value.
+            required: true
+          accelerator:
+            sourceOfRule:
+              scope: project
+              projectId: 3
+            canEdit: true
+            required: true
           image:
             sourceOfRule:
               scope: project
@@ -23836,6 +23974,24 @@ components:
               - value: value
                 displayed: A description of the value.
               required: true
+          gpuType:
+            sourceOfRule:
+              scope: project
+              projectId: 3
+            blocked: true
+            canEdit: true
+            options:
+            - value: value
+              displayed: A description of the value.
+            - value: value
+              displayed: A description of the value.
+            required: true
+          accelerator:
+            sourceOfRule:
+              scope: project
+              projectId: 3
+            canEdit: true
+            required: true
           image:
             sourceOfRule:
               scope: project
@@ -24842,6 +24998,10 @@ components:
             podAffinity:
               type: Required
               key: key
+            gpuType: NVIDIA-H100-80GB-HBM3
+            accelerator:
+              resourceName: nvidia.com/gpu
+              deviceLabelKey: nvidia.com/gpu.product
             image: python:3.8
             imagePullPolicy: null
             nodeAffinityRequired:
@@ -25937,6 +26097,10 @@ components:
             podAffinity:
               type: Required
               key: key
+            gpuType: NVIDIA-H100-80GB-HBM3
+            accelerator:
+              resourceName: nvidia.com/gpu
+              deviceLabelKey: nvidia.com/gpu.product
             image: python:3.8
             imagePullPolicy: Always
             nodeAffinityRequired:
@@ -27575,6 +27739,24 @@ components:
                 - value: value
                   displayed: A description of the value.
                 required: true
+            gpuType:
+              sourceOfRule:
+                scope: project
+                projectId: 3
+              blocked: true
+              canEdit: true
+              options:
+              - value: value
+                displayed: A description of the value.
+              - value: value
+                displayed: A description of the value.
+              required: true
+            accelerator:
+              sourceOfRule:
+                scope: project
+                projectId: 3
+              canEdit: true
+              required: true
             image:
               sourceOfRule:
                 scope: project
@@ -29010,6 +29192,24 @@ components:
                 - value: value
                   displayed: A description of the value.
                 required: true
+            gpuType:
+              sourceOfRule:
+                scope: project
+                projectId: 3
+              blocked: true
+              canEdit: true
+              options:
+              - value: value
+                displayed: A description of the value.
+              - value: value
+                displayed: A description of the value.
+              required: true
+            accelerator:
+              sourceOfRule:
+                scope: project
+                projectId: 3
+              canEdit: true
+              required: true
             image:
               sourceOfRule:
                 scope: project
@@ -30011,6 +30211,10 @@ components:
                 podAffinity:
                   type: Required
                   key: key
+                gpuType: NVIDIA-H100-80GB-HBM3
+                accelerator:
+                  resourceName: nvidia.com/gpu
+                  deviceLabelKey: nvidia.com/gpu.product
                 image: python:3.8
                 imagePullPolicy: null
                 nodeAffinityRequired:
@@ -31106,6 +31310,10 @@ components:
                 podAffinity:
                   type: Required
                   key: key
+                gpuType: NVIDIA-H100-80GB-HBM3
+                accelerator:
+                  resourceName: nvidia.com/gpu
+                  deviceLabelKey: nvidia.com/gpu.product
                 image: python:3.8
                 imagePullPolicy: Always
                 nodeAffinityRequired:
@@ -32744,6 +32952,24 @@ components:
                     - value: value
                       displayed: A description of the value.
                     required: true
+                gpuType:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  blocked: true
+                  canEdit: true
+                  options:
+                  - value: value
+                    displayed: A description of the value.
+                  - value: value
+                    displayed: A description of the value.
+                  required: true
+                accelerator:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  canEdit: true
+                  required: true
                 image:
                   sourceOfRule:
                     scope: project
@@ -34179,6 +34405,24 @@ components:
                     - value: value
                       displayed: A description of the value.
                     required: true
+                gpuType:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  blocked: true
+                  canEdit: true
+                  options:
+                  - value: value
+                    displayed: A description of the value.
+                  - value: value
+                    displayed: A description of the value.
+                  required: true
+                accelerator:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  canEdit: true
+                  required: true
                 image:
                   sourceOfRule:
                     scope: project
@@ -35162,6 +35406,10 @@ components:
                 podAffinity:
                   type: Required
                   key: key
+                gpuType: NVIDIA-H100-80GB-HBM3
+                accelerator:
+                  resourceName: nvidia.com/gpu
+                  deviceLabelKey: nvidia.com/gpu.product
                 image: python:3.8
                 imagePullPolicy: null
                 nodeAffinityRequired:
@@ -36257,6 +36505,10 @@ components:
                 podAffinity:
                   type: Required
                   key: key
+                gpuType: NVIDIA-H100-80GB-HBM3
+                accelerator:
+                  resourceName: nvidia.com/gpu
+                  deviceLabelKey: nvidia.com/gpu.product
                 image: python:3.8
                 imagePullPolicy: Always
                 nodeAffinityRequired:
@@ -37895,6 +38147,24 @@ components:
                     - value: value
                       displayed: A description of the value.
                     required: true
+                gpuType:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  blocked: true
+                  canEdit: true
+                  options:
+                  - value: value
+                    displayed: A description of the value.
+                  - value: value
+                    displayed: A description of the value.
+                  required: true
+                accelerator:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  canEdit: true
+                  required: true
                 image:
                   sourceOfRule:
                     scope: project
@@ -39330,6 +39600,24 @@ components:
                     - value: value
                       displayed: A description of the value.
                     required: true
+                gpuType:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  blocked: true
+                  canEdit: true
+                  options:
+                  - value: value
+                    displayed: A description of the value.
+                  - value: value
+                    displayed: A description of the value.
+                  required: true
+                accelerator:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  canEdit: true
+                  required: true
                 image:
                   sourceOfRule:
                     scope: project
@@ -39635,6 +39923,8 @@ components:
       allOf:
       - nullable: true
         properties:
+          accelerator:
+            $ref: '#/components/schemas/AcceleratorSelection'
           annotations:
             $ref: '#/components/schemas/AnnotationsDefaults'
           args:
@@ -39655,6 +39945,8 @@ components:
             $ref: '#/components/schemas/EnvironmentVariablesDefaults'
           exposedUrls:
             $ref: '#/components/schemas/ExposedUrlsDefaults'
+          gpuType:
+            $ref: '#/components/schemas/GpuType'
           image:
             $ref: '#/components/schemas/Image'
           imagePullPolicy:
@@ -39704,6 +39996,8 @@ components:
       allOf:
       - nullable: true
         properties:
+          accelerator:
+            $ref: '#/components/schemas/ArbitraryRules'
           annotations:
             $ref: '#/components/schemas/InstancesRules'
           args:
@@ -39724,6 +40018,8 @@ components:
             $ref: '#/components/schemas/InstancesRules'
           exposedUrls:
             $ref: '#/components/schemas/ExposedUrlsRules'
+          gpuType:
+            $ref: '#/components/schemas/StringRules'
           image:
             $ref: '#/components/schemas/StringRules'
           imagePullPolicy:
@@ -40774,6 +41070,10 @@ components:
               podAffinity:
                 type: Required
                 key: key
+              gpuType: NVIDIA-H100-80GB-HBM3
+              accelerator:
+                resourceName: nvidia.com/gpu
+                deviceLabelKey: nvidia.com/gpu.product
               image: python:3.8
               imagePullPolicy: null
               nodeAffinityRequired:
@@ -41869,6 +42169,10 @@ components:
               podAffinity:
                 type: Required
                 key: key
+              gpuType: NVIDIA-H100-80GB-HBM3
+              accelerator:
+                resourceName: nvidia.com/gpu
+                deviceLabelKey: nvidia.com/gpu.product
               image: python:3.8
               imagePullPolicy: Always
               nodeAffinityRequired:
@@ -43507,6 +43811,24 @@ components:
                   - value: value
                     displayed: A description of the value.
                   required: true
+              gpuType:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                blocked: true
+                canEdit: true
+                options:
+                - value: value
+                  displayed: A description of the value.
+                - value: value
+                  displayed: A description of the value.
+                required: true
+              accelerator:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                canEdit: true
+                required: true
               image:
                 sourceOfRule:
                   scope: project
@@ -44942,6 +45264,24 @@ components:
                   - value: value
                     displayed: A description of the value.
                   required: true
+              gpuType:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                blocked: true
+                canEdit: true
+                options:
+                - value: value
+                  displayed: A description of the value.
+                - value: value
+                  displayed: A description of the value.
+                required: true
+              accelerator:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                canEdit: true
+                required: true
               image:
                 sourceOfRule:
                   scope: project
@@ -45927,6 +46267,10 @@ components:
               podAffinity:
                 type: Required
                 key: key
+              gpuType: NVIDIA-H100-80GB-HBM3
+              accelerator:
+                resourceName: nvidia.com/gpu
+                deviceLabelKey: nvidia.com/gpu.product
               image: python:3.8
               imagePullPolicy: null
               nodeAffinityRequired:
@@ -47022,6 +47366,10 @@ components:
               podAffinity:
                 type: Required
                 key: key
+              gpuType: NVIDIA-H100-80GB-HBM3
+              accelerator:
+                resourceName: nvidia.com/gpu
+                deviceLabelKey: nvidia.com/gpu.product
               image: python:3.8
               imagePullPolicy: Always
               nodeAffinityRequired:
@@ -48660,6 +49008,24 @@ components:
                   - value: value
                     displayed: A description of the value.
                   required: true
+              gpuType:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                blocked: true
+                canEdit: true
+                options:
+                - value: value
+                  displayed: A description of the value.
+                - value: value
+                  displayed: A description of the value.
+                required: true
+              accelerator:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                canEdit: true
+                required: true
               image:
                 sourceOfRule:
                   scope: project
@@ -50095,6 +50461,24 @@ components:
                   - value: value
                     displayed: A description of the value.
                   required: true
+              gpuType:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                blocked: true
+                canEdit: true
+                options:
+                - value: value
+                  displayed: A description of the value.
+                - value: value
+                  displayed: A description of the value.
+                required: true
+              accelerator:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                canEdit: true
+                required: true
               image:
                 sourceOfRule:
                   scope: project
@@ -51090,6 +51474,10 @@ components:
               podAffinity:
                 type: Required
                 key: key
+              gpuType: NVIDIA-H100-80GB-HBM3
+              accelerator:
+                resourceName: nvidia.com/gpu
+                deviceLabelKey: nvidia.com/gpu.product
               image: python:3.8
               imagePullPolicy: null
               nodeAffinityRequired:
@@ -52185,6 +52573,10 @@ components:
               podAffinity:
                 type: Required
                 key: key
+              gpuType: NVIDIA-H100-80GB-HBM3
+              accelerator:
+                resourceName: nvidia.com/gpu
+                deviceLabelKey: nvidia.com/gpu.product
               image: python:3.8
               imagePullPolicy: Always
               nodeAffinityRequired:
@@ -53823,6 +54215,24 @@ components:
                   - value: value
                     displayed: A description of the value.
                   required: true
+              gpuType:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                blocked: true
+                canEdit: true
+                options:
+                - value: value
+                  displayed: A description of the value.
+                - value: value
+                  displayed: A description of the value.
+                required: true
+              accelerator:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                canEdit: true
+                required: true
               image:
                 sourceOfRule:
                   scope: project
@@ -55258,6 +55668,24 @@ components:
                   - value: value
                     displayed: A description of the value.
                   required: true
+              gpuType:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                blocked: true
+                canEdit: true
+                options:
+                - value: value
+                  displayed: A description of the value.
+                - value: value
+                  displayed: A description of the value.
+                required: true
+              accelerator:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                canEdit: true
+                required: true
               image:
                 sourceOfRule:
                   scope: project
@@ -56247,6 +56675,10 @@ components:
               podAffinity:
                 type: Required
                 key: key
+              gpuType: NVIDIA-H100-80GB-HBM3
+              accelerator:
+                resourceName: nvidia.com/gpu
+                deviceLabelKey: nvidia.com/gpu.product
               image: python:3.8
               imagePullPolicy: null
               nodeAffinityRequired:
@@ -57342,6 +57774,10 @@ components:
               podAffinity:
                 type: Required
                 key: key
+              gpuType: NVIDIA-H100-80GB-HBM3
+              accelerator:
+                resourceName: nvidia.com/gpu
+                deviceLabelKey: nvidia.com/gpu.product
               image: python:3.8
               imagePullPolicy: Always
               nodeAffinityRequired:
@@ -58980,6 +59416,24 @@ components:
                   - value: value
                     displayed: A description of the value.
                   required: true
+              gpuType:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                blocked: true
+                canEdit: true
+                options:
+                - value: value
+                  displayed: A description of the value.
+                - value: value
+                  displayed: A description of the value.
+                required: true
+              accelerator:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                canEdit: true
+                required: true
               image:
                 sourceOfRule:
                   scope: project
@@ -60415,6 +60869,24 @@ components:
                   - value: value
                     displayed: A description of the value.
                   required: true
+              gpuType:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                blocked: true
+                canEdit: true
+                options:
+                - value: value
+                  displayed: A description of the value.
+                - value: value
+                  displayed: A description of the value.
+                required: true
+              accelerator:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                canEdit: true
+                required: true
               image:
                 sourceOfRule:
                   scope: project
@@ -60702,6 +61174,8 @@ components:
       allOf:
       - nullable: true
         properties:
+          accelerator:
+            $ref: '#/components/schemas/AcceleratorSelection'
           annotations:
             $ref: '#/components/schemas/AnnotationsDefaults'
           args:
@@ -60718,6 +61192,8 @@ components:
             $ref: '#/components/schemas/EnvironmentVariablesDefaults'
           exposedUrls:
             $ref: '#/components/schemas/ExposedUrlsDefaults'
+          gpuType:
+            $ref: '#/components/schemas/GpuType'
           image:
             $ref: '#/components/schemas/Image'
           imagePullPolicy:
@@ -60806,6 +61282,8 @@ components:
       allOf:
       - nullable: true
         properties:
+          accelerator:
+            $ref: '#/components/schemas/ArbitraryRules'
           annotations:
             $ref: '#/components/schemas/InstancesRules'
           args:
@@ -60822,6 +61300,8 @@ components:
             $ref: '#/components/schemas/InstancesRules'
           exposedUrls:
             $ref: '#/components/schemas/ExposedUrlsRules'
+          gpuType:
+            $ref: '#/components/schemas/StringRules'
           image:
             $ref: '#/components/schemas/StringRules'
           imagePullPolicy:
@@ -61723,6 +62203,10 @@ components:
             $ref: '#/components/schemas/ImagePullSecretsDefaults'
           labels:
             $ref: '#/components/schemas/LabelsDefaults'
+          loadAwareRouting:
+            allOf:
+            - $ref: '#/components/schemas/LoadAwareRouting'
+            x-internal: true
           modelStore:
             $ref: '#/components/schemas/NimServiceDefaults_allOf_modelStore'
           multiNode:
@@ -61852,6 +62336,10 @@ components:
             $ref: '#/components/schemas/ImagePullSecretsRules'
           labels:
             $ref: '#/components/schemas/InstancesRules'
+          loadAwareRouting:
+            allOf:
+            - $ref: '#/components/schemas/BooleanRules'
+            x-internal: true
           modelStore:
             $ref: '#/components/schemas/NimServiceRules_allOf_modelStore'
           multiNode:
@@ -63051,6 +63539,10 @@ components:
                 podAffinity:
                   type: Required
                   key: key
+                gpuType: NVIDIA-H100-80GB-HBM3
+                accelerator:
+                  resourceName: nvidia.com/gpu
+                  deviceLabelKey: nvidia.com/gpu.product
                 image: python:3.8
                 imagePullPolicy: null
                 nodeAffinityRequired:
@@ -64146,6 +64638,10 @@ components:
                 podAffinity:
                   type: Required
                   key: key
+                gpuType: NVIDIA-H100-80GB-HBM3
+                accelerator:
+                  resourceName: nvidia.com/gpu
+                  deviceLabelKey: nvidia.com/gpu.product
                 image: python:3.8
                 imagePullPolicy: Always
                 nodeAffinityRequired:
@@ -65784,6 +66280,24 @@ components:
                     - value: value
                       displayed: A description of the value.
                     required: true
+                gpuType:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  blocked: true
+                  canEdit: true
+                  options:
+                  - value: value
+                    displayed: A description of the value.
+                  - value: value
+                    displayed: A description of the value.
+                  required: true
+                accelerator:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  canEdit: true
+                  required: true
                 image:
                   sourceOfRule:
                     scope: project
@@ -67219,6 +67733,24 @@ components:
                     - value: value
                       displayed: A description of the value.
                     required: true
+                gpuType:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  blocked: true
+                  canEdit: true
+                  options:
+                  - value: value
+                    displayed: A description of the value.
+                  - value: value
+                    displayed: A description of the value.
+                  required: true
+                accelerator:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  canEdit: true
+                  required: true
                 image:
                   sourceOfRule:
                     scope: project
@@ -68204,6 +68736,10 @@ components:
                 podAffinity:
                   type: Required
                   key: key
+                gpuType: NVIDIA-H100-80GB-HBM3
+                accelerator:
+                  resourceName: nvidia.com/gpu
+                  deviceLabelKey: nvidia.com/gpu.product
                 image: python:3.8
                 imagePullPolicy: null
                 nodeAffinityRequired:
@@ -69299,6 +69835,10 @@ components:
                 podAffinity:
                   type: Required
                   key: key
+                gpuType: NVIDIA-H100-80GB-HBM3
+                accelerator:
+                  resourceName: nvidia.com/gpu
+                  deviceLabelKey: nvidia.com/gpu.product
                 image: python:3.8
                 imagePullPolicy: Always
                 nodeAffinityRequired:
@@ -70937,6 +71477,24 @@ components:
                     - value: value
                       displayed: A description of the value.
                     required: true
+                gpuType:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  blocked: true
+                  canEdit: true
+                  options:
+                  - value: value
+                    displayed: A description of the value.
+                  - value: value
+                    displayed: A description of the value.
+                  required: true
+                accelerator:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  canEdit: true
+                  required: true
                 image:
                   sourceOfRule:
                     scope: project
@@ -72372,6 +72930,24 @@ components:
                     - value: value
                       displayed: A description of the value.
                     required: true
+                gpuType:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  blocked: true
+                  canEdit: true
+                  options:
+                  - value: value
+                    displayed: A description of the value.
+                  - value: value
+                    displayed: A description of the value.
+                  required: true
+                accelerator:
+                  sourceOfRule:
+                    scope: project
+                    projectId: 3
+                  canEdit: true
+                  required: true
                 image:
                   sourceOfRule:
                     scope: project
@@ -77362,6 +77938,10 @@ components:
         podAffinity:
           type: Required
           key: key
+        gpuType: NVIDIA-H100-80GB-HBM3
+        accelerator:
+          resourceName: nvidia.com/gpu
+          deviceLabelKey: nvidia.com/gpu.product
         image: python:3.8
         imagePullPolicy: null
         nodeAffinityRequired:
@@ -79025,6 +79605,24 @@ components:
             - value: value
               displayed: A description of the value.
             required: true
+        gpuType:
+          sourceOfRule:
+            scope: project
+            projectId: 3
+          blocked: true
+          canEdit: true
+          options:
+          - value: value
+            displayed: A description of the value.
+          - value: value
+            displayed: A description of the value.
+          required: true
+        accelerator:
+          sourceOfRule:
+            scope: project
+            projectId: 3
+          canEdit: true
+          required: true
         image:
           sourceOfRule:
             scope: project
@@ -80068,6 +80666,10 @@ components:
               podAffinity:
                 type: Required
                 key: key
+              gpuType: NVIDIA-H100-80GB-HBM3
+              accelerator:
+                resourceName: nvidia.com/gpu
+                deviceLabelKey: nvidia.com/gpu.product
               image: python:3.8
               imagePullPolicy: null
               nodeAffinityRequired:
@@ -81163,6 +81765,10 @@ components:
               podAffinity:
                 type: Required
                 key: key
+              gpuType: NVIDIA-H100-80GB-HBM3
+              accelerator:
+                resourceName: nvidia.com/gpu
+                deviceLabelKey: nvidia.com/gpu.product
               image: python:3.8
               imagePullPolicy: Always
               nodeAffinityRequired:
@@ -82801,6 +83407,24 @@ components:
                   - value: value
                     displayed: A description of the value.
                   required: true
+              gpuType:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                blocked: true
+                canEdit: true
+                options:
+                - value: value
+                  displayed: A description of the value.
+                - value: value
+                  displayed: A description of the value.
+                required: true
+              accelerator:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                canEdit: true
+                required: true
               image:
                 sourceOfRule:
                   scope: project
@@ -84236,6 +84860,24 @@ components:
                   - value: value
                     displayed: A description of the value.
                   required: true
+              gpuType:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                blocked: true
+                canEdit: true
+                options:
+                - value: value
+                  displayed: A description of the value.
+                - value: value
+                  displayed: A description of the value.
+                required: true
+              accelerator:
+                sourceOfRule:
+                  scope: project
+                  projectId: 3
+                canEdit: true
+                required: true
               image:
                 sourceOfRule:
                   scope: project

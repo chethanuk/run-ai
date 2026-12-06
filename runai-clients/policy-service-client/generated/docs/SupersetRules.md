@@ -9,6 +9,7 @@ Name | Type | Description | Notes
 **Leader** | Pointer to [**NullableDistributedInferenceLeaderWorkerRulesV2**](DistributedInferenceLeaderWorkerRulesV2.md) | Defines the pod specification for the leader. Must always be provided, regardless of the number of workers. | [optional] 
 **Worker** | Pointer to [**NullableDistributedInferenceLeaderWorkerRulesV2**](DistributedInferenceLeaderWorkerRulesV2.md) | Defines the pod specification for the workers. Required only if the number of workers is greater than 0. | [optional] 
 **Category** | Pointer to [**NullableStringRules**](StringRules.md) |  | [optional] 
+**LoadAwareRouting** | Pointer to [**NullableBooleanRules**](BooleanRules.md) |  | [optional] 
 **NodePools** | Pointer to [**NullableArrayRules**](ArrayRules.md) |  | [optional] 
 **Preemptibility** | Pointer to [**NullablePreemptibilityRules**](PreemptibilityRules.md) |  | [optional] 
 **PriorityClass** | Pointer to [**NullableStringRules**](StringRules.md) |  | [optional] 
@@ -17,6 +18,7 @@ Name | Type | Description | Notes
 **StartupPolicy** | Pointer to [**NullableDistributedInferenceStartupPolicyFieldRulesStartupPolicy**](DistributedInferenceStartupPolicyFieldRulesStartupPolicy.md) |  | [optional] 
 **Workers** | Pointer to [**NullableIntegerRules**](IntegerRules.md) |  | [optional] 
 **Replicas** | Pointer to [**NullableIntegerRules**](IntegerRules.md) |  | [optional] 
+**Accelerator** | Pointer to [**NullableArbitraryRules**](ArbitraryRules.md) |  | [optional] 
 **Annotations** | Pointer to [**NullableInstancesRules**](InstancesRules.md) |  | [optional] 
 **Args** | Pointer to [**NullableStringRules**](StringRules.md) |  | [optional] 
 **AutoDeletionTimeAfterCompletionSeconds** | Pointer to [**NullableIntegerRules**](IntegerRules.md) |  | [optional] 
@@ -29,6 +31,7 @@ Name | Type | Description | Notes
 **DistributedFramework** | Pointer to [**NullableDistributedFrameworkRules**](DistributedFrameworkRules.md) |  | [optional] 
 **EnvironmentVariables** | Pointer to [**NullableInstancesRules**](InstancesRules.md) |  | [optional] 
 **ExposedUrls** | Pointer to [**NullableExposedUrlsRules**](ExposedUrlsRules.md) |  | [optional] 
+**GpuType** | Pointer to [**NullableStringRules**](StringRules.md) |  | [optional] 
 **Image** | Pointer to [**NullableStringRules**](StringRules.md) |  | [optional] 
 **ImagePullPolicy** | Pointer to [**NullableImagePullPolicyRules**](ImagePullPolicyRules.md) |  | [optional] 
 **ImagePullSecrets** | Pointer to [**NullableImagePullSecretsRules**](ImagePullSecretsRules.md) |  | [optional] 
@@ -249,6 +252,41 @@ HasCategory returns a boolean if a field has been set.
 `func (o *SupersetRules) UnsetCategory()`
 
 UnsetCategory ensures that no value is present for Category, not even an explicit nil
+### GetLoadAwareRouting
+
+`func (o *SupersetRules) GetLoadAwareRouting() BooleanRules`
+
+GetLoadAwareRouting returns the LoadAwareRouting field if non-nil, zero value otherwise.
+
+### GetLoadAwareRoutingOk
+
+`func (o *SupersetRules) GetLoadAwareRoutingOk() (*BooleanRules, bool)`
+
+GetLoadAwareRoutingOk returns a tuple with the LoadAwareRouting field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetLoadAwareRouting
+
+`func (o *SupersetRules) SetLoadAwareRouting(v BooleanRules)`
+
+SetLoadAwareRouting sets LoadAwareRouting field to given value.
+
+### HasLoadAwareRouting
+
+`func (o *SupersetRules) HasLoadAwareRouting() bool`
+
+HasLoadAwareRouting returns a boolean if a field has been set.
+
+### SetLoadAwareRoutingNil
+
+`func (o *SupersetRules) SetLoadAwareRoutingNil(b bool)`
+
+ SetLoadAwareRoutingNil sets the value for LoadAwareRouting to be an explicit nil
+
+### UnsetLoadAwareRouting
+`func (o *SupersetRules) UnsetLoadAwareRouting()`
+
+UnsetLoadAwareRouting ensures that no value is present for LoadAwareRouting, not even an explicit nil
 ### GetNodePools
 
 `func (o *SupersetRules) GetNodePools() ArrayRules`
@@ -529,6 +567,41 @@ HasReplicas returns a boolean if a field has been set.
 `func (o *SupersetRules) UnsetReplicas()`
 
 UnsetReplicas ensures that no value is present for Replicas, not even an explicit nil
+### GetAccelerator
+
+`func (o *SupersetRules) GetAccelerator() ArbitraryRules`
+
+GetAccelerator returns the Accelerator field if non-nil, zero value otherwise.
+
+### GetAcceleratorOk
+
+`func (o *SupersetRules) GetAcceleratorOk() (*ArbitraryRules, bool)`
+
+GetAcceleratorOk returns a tuple with the Accelerator field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetAccelerator
+
+`func (o *SupersetRules) SetAccelerator(v ArbitraryRules)`
+
+SetAccelerator sets Accelerator field to given value.
+
+### HasAccelerator
+
+`func (o *SupersetRules) HasAccelerator() bool`
+
+HasAccelerator returns a boolean if a field has been set.
+
+### SetAcceleratorNil
+
+`func (o *SupersetRules) SetAcceleratorNil(b bool)`
+
+ SetAcceleratorNil sets the value for Accelerator to be an explicit nil
+
+### UnsetAccelerator
+`func (o *SupersetRules) UnsetAccelerator()`
+
+UnsetAccelerator ensures that no value is present for Accelerator, not even an explicit nil
 ### GetAnnotations
 
 `func (o *SupersetRules) GetAnnotations() InstancesRules`
@@ -949,6 +1022,41 @@ HasExposedUrls returns a boolean if a field has been set.
 `func (o *SupersetRules) UnsetExposedUrls()`
 
 UnsetExposedUrls ensures that no value is present for ExposedUrls, not even an explicit nil
+### GetGpuType
+
+`func (o *SupersetRules) GetGpuType() StringRules`
+
+GetGpuType returns the GpuType field if non-nil, zero value otherwise.
+
+### GetGpuTypeOk
+
+`func (o *SupersetRules) GetGpuTypeOk() (*StringRules, bool)`
+
+GetGpuTypeOk returns a tuple with the GpuType field if it's non-nil, zero value otherwise
+and a boolean to check if the value has been set.
+
+### SetGpuType
+
+`func (o *SupersetRules) SetGpuType(v StringRules)`
+
+SetGpuType sets GpuType field to given value.
+
+### HasGpuType
+
+`func (o *SupersetRules) HasGpuType() bool`
+
+HasGpuType returns a boolean if a field has been set.
+
+### SetGpuTypeNil
+
+`func (o *SupersetRules) SetGpuTypeNil(b bool)`
+
+ SetGpuTypeNil sets the value for GpuType to be an explicit nil
+
+### UnsetGpuType
+`func (o *SupersetRules) UnsetGpuType()`
+
+UnsetGpuType ensures that no value is present for GpuType, not even an explicit nil
 ### GetImage
 
 `func (o *SupersetRules) GetImage() StringRules`

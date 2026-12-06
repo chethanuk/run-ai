@@ -89,6 +89,7 @@ func RegisterSuspendDefCacheStore() {
 }
 
 type WorkloadsV2Impl struct {
+	credentialsClient      credentialAssetsClient
 	k8sUtil                *K8sResourceUtil
 	settingsManager        *settings.SettingsManager
 	gvkPluginFactory       *plugins.Factory
@@ -100,13 +101,15 @@ type CreateWorkloadV2Options struct {
 	CheckYamlSubmissionFlag bool
 	TranslatedFromV1        bool
 	RecordAction            bool
+	// TrustedNIMService marks the in-process NIM API call. That caller derives
+	// configuration.inferenceRouting from the policy-mutated NIM spec, so the field
+	// is accepted from it. The public workloads API never sets this.
+	TrustedNIMService bool
 }
 
-// Public v2/YAML and in-process NIM updates use skipAuth=false and recordAction=true.
-// Delegated v1 any-workload updates use skipAuth=true and recordAction=false because workloads already did both.
 type updateWorkloadV2Options struct {
-	skipAuth     bool
-	recordAction bool
+	translatedFromNative bool
+	recordAction         bool
 }
 
 func NewWorkloadsV2Impl() *WorkloadsV2Impl {
@@ -147,6 +150,8 @@ func (w *WorkloadsV2Impl) CreateWorkloadV2WithDryRun(ctx context.Context, reques
 	if apiErr != nil {
 		validationErrors.Add(ToSubmissionErrorV2(api.NewValidationError(apiErr.Error())))
 	}
+
+	validationErrors.Add(validateInferenceRoutingOrigin(&request.Metadata.Configuration, options.TranslatedFromV1 || options.TrustedNIMService))
 
 	// Validate manifest first - if invalid, we can't proceed with other validations
 	manifest, manifestErr := w.validateManifest(ctx, request.Manifest, request.ManifestBase64Encoded)
@@ -231,6 +236,13 @@ func (w *WorkloadsV2Impl) CreateWorkloadV2WithDryRun(ctx context.Context, reques
 		validationErrors.Add(configErr)
 		return nil, validationErrors.ToSubmissionErrors()
 	}
+	inferenceRouting := request.Metadata.Configuration.InferenceRouting
+	routingAdapter := inferenceRoutingAdapterFor(trustedConvertedFromNative, options.TrustedNIMService, manifestResourceInfo)
+	inferenceDefaults, routingErr := resolveInferenceRoutingDefaults(ctx, inferenceRouting, project.ClusterId, routingAdapter)
+	if routingErr != nil {
+		validationErrors.Add(routingErr)
+		return nil, validationErrors.ToSubmissionErrors()
+	}
 
 	// For dryRun, return effective metadata without creating workload
 	if options.DryRun {
@@ -242,6 +254,11 @@ func (w *WorkloadsV2Impl) CreateWorkloadV2WithDryRun(ctx context.Context, reques
 			Configuration:     configuration,
 		}
 		enableNetworkingOwnershipContract(&dryRunRecord.Configuration)
+		// Run the same serving topology checks as submission, before the ownership
+		// binding adds the workload ID to the serving Service selector.
+		if routingErr := applyInferenceRouting(routingAdapter, inferenceDefaults, dryRunRecord.EffectiveManifest, dryRunRecord.Configuration, name); routingErr != nil {
+			validationErrors.Add(routingErr)
+		}
 		if bindingErr := applyNetworkingOwnershipBinding(ctx, dryRunRecord, workloadType); bindingErr != nil {
 			validationErrors.Add(NewConfigurationError(fmt.Sprintf("failed to apply networking ownership binding: %v", bindingErr)))
 		}
@@ -282,6 +299,12 @@ func (w *WorkloadsV2Impl) CreateWorkloadV2WithDryRun(ctx context.Context, reques
 	resourceInfo, resourceErr := w.k8sUtil.GetResourceInfo(effectiveManifest)
 	if resourceErr != nil {
 		return nil, SingleError(NewManifestError(fmt.Sprintf("failed to extract resource info: %v", resourceErr)))
+	}
+
+	// Build the intent from the effective manifest, before the ownership binding
+	// adds the workload ID to the serving Service selector.
+	if routingErr := applyInferenceRouting(routingAdapter, inferenceDefaults, effectiveManifest, configuration, name); routingErr != nil {
+		return nil, SingleError(routingErr)
 	}
 
 	// Get request path and body from context
@@ -400,19 +423,30 @@ func (w *WorkloadsV2Impl) CreateWorkloadV2WithDryRun(ctx context.Context, reques
 		qRecord.Configuration.PodOwnershipLabelsStamped = true
 	}
 
+	// the record is saved before the workloads service is notified, so a request that loses the name to a
+	// simultaneous request does not leave a workload in the workloads service
+	dbErr := dao.DbUpsertWorkload(ctx, &qRecord)
+	if dbErr != nil {
+		// a unique index guarantees that a project has a single record of a workload name. ValidateWorkloadName
+		// can't guarantee it, simultaneous requests with the same name all pass it
+		if dbErr.Code == http.StatusConflict {
+			return nil, SingleError(newNameInUseError(name))
+		}
+
+		return nil, SingleError(ToSubmissionErrorV2(dbErr))
+	}
+
 	notificationCtx := context.WithoutCancel(ctx)
 	go notifyWorkloadCreated(notificationCtx, &qRecord)
 
-	dbErr := dao.DbUpsertWorkload(ctx, &qRecord)
-	if dbErr != nil {
-		return nil, SingleError(ToSubmissionErrorV2(dbErr))
-	}
 	if options.RecordAction && !options.DryRun {
 		w.recordAcceptedWorkloadAction(ctx, &qRecord, workloadsApi.WORKLOADACTIONTYPE_CREATE)
 	}
 
 	responsePayload := qRecord.ToWorkloadV2()
-	if !options.TranslatedFromV1 {
+	if options.TranslatedFromV1 {
+		responsePayload.Metadata.UpdateCount = qRecord.UpdateCount
+	} else {
 		redactWorkloadV2SensitiveValues(&responsePayload)
 	}
 
@@ -439,6 +473,9 @@ func (w *WorkloadsV2Impl) buildConfiguration(ctx context.Context, configParams a
 	}
 
 	if pc := configParams.UserCredentials; pc != nil && len(pc.Sources) > 0 {
+		if err := w.validateUserCredentials(ctx, pc.Sources); err != nil {
+			return nil, err
+		}
 		sources := make([]string, 0, len(pc.Sources))
 		for _, s := range pc.Sources {
 			sources = append(sources, s.Ref)
@@ -575,10 +612,14 @@ func (w *WorkloadsV2Impl) ValidateWorkloadName(ctx context.Context, name string,
 	}
 
 	if count != 0 {
-		return NewSubmissionErrorWithField(http.StatusConflict, fmt.Sprintf("workload with name '%s' already exists in this project", name), ErrorFieldName)
+		return newNameInUseError(name)
 	}
 
 	return nil
+}
+
+func newNameInUseError(name string) *api.SubmissionErrorV2 {
+	return NewSubmissionErrorWithField(http.StatusConflict, fmt.Sprintf("workload with name '%s' already exists in this project", name), ErrorFieldName)
 }
 
 // generateNameSuffix generates a suffix for workload names
@@ -676,9 +717,9 @@ func (w *WorkloadsV2Impl) UpdateWorkloadV2(ctx context.Context, workloadId strin
 }
 
 func (w *WorkloadsV2Impl) UpdateWorkloadInternal(ctx context.Context, workloadId string, request api.WorkloadV2UpdateRequest) (*api.WorkloadV2, *api.Error) {
-	// The originating typed-V1 API already authorized the request. This trusted path mirrors
-	// CreateWorkloadInternal while retaining the provenance, GVK, and immutability checks below.
-	return w.updateWorkloadV2(ctx, workloadId, request, updateWorkloadV2Options{skipAuth: true})
+	// The typed v1 API handles authorization and action recording. The internal
+	// update still validates provenance, GVK and immutability.
+	return w.updateWorkloadV2(ctx, workloadId, request, updateWorkloadV2Options{translatedFromNative: true})
 }
 
 func (w *WorkloadsV2Impl) updateWorkloadV2(ctx context.Context, workloadId string, request api.WorkloadV2UpdateRequest, options updateWorkloadV2Options, modifiers ...RecordModifier) (*api.WorkloadV2, *api.Error) {
@@ -686,6 +727,10 @@ func (w *WorkloadsV2Impl) updateWorkloadV2(ctx context.Context, workloadId strin
 	manifest, err := w.validateManifest(ctx, request.Manifest, request.ManifestBase64Encoded)
 	if err != nil {
 		return nil, api.NewError(http.StatusBadRequest, fmt.Sprintf("manifest validation failed: %v", err), nil)
+	}
+	// Only the internal update path may carry the field; it is resolved with the configuration below.
+	if routingErr := validateInferenceRoutingOrigin(request.Metadata.Configuration, options.translatedFromNative); routingErr != nil {
+		return nil, SubmissionErrorToApiError(routingErr)
 	}
 
 	tenantId, apiErr := runaictx.ParseTenantId(ctx)
@@ -762,11 +807,26 @@ func (w *WorkloadsV2Impl) updateWorkloadV2(ctx context.Context, workloadId strin
 		ProjectId:    *orgUnitApi.NewNullableString(&project.Id),
 	}
 
-	if !options.skipAuth {
+	if !options.translatedFromNative {
 		_, authErr := validateCreationAuth(ctx, ancestors, project.Id)
 		if authErr != nil {
 			return nil, authErr
 		}
+	}
+
+	var outgoing *models.WorkloadsQueueRecord
+	if !options.translatedFromNative && isPublicYAMLSubmission(qRecord) {
+		if qRecord.DesiredPhase == string(api.DESIREDPHASE_DELETED) || qRecord.DeletedAt.Valid {
+			return nil, api.NewError(http.StatusConflict, "workload is being deleted", nil)
+		}
+		if err := validateSubmittedManifestIdentity(manifest, qRecord.RawManifest, qRecord.EffectiveManifest); err != nil {
+			return nil, err
+		}
+		// Keep the outgoing audit fields while constructing the replacement. The
+		// archive reads the original JSONB directly from this version of the row.
+		outgoing = qRecord
+		replacement := *qRecord
+		qRecord = &replacement
 	}
 
 	// Merge metadata: use new values if provided, otherwise keep existing values
@@ -847,6 +907,21 @@ func (w *WorkloadsV2Impl) updateWorkloadV2(ctx context.Context, workloadId strin
 		if configErr != nil {
 			return nil, SubmissionErrorToApiError(configErr)
 		}
+		// The routing path is fixed at creation, so the replaced configuration keeps
+		// externalAccess.inference exactly when the existing workload has it.
+		inferenceRouting := request.Metadata.Configuration.InferenceRouting
+		if routingErr := validateInferenceRoutingUnchanged(qRecord.Configuration, inferenceRouting); routingErr != nil {
+			return nil, SubmissionErrorToApiError(routingErr)
+		}
+		trustedConvertedFromNative := options.translatedFromNative && qRecord.TranslatedFromV1 && isConvertedFromNativeWorkload(manifestResourceInfo.Labels)
+		routingAdapter := inferenceRoutingAdapterFor(trustedConvertedFromNative, false, manifestResourceInfo)
+		inferenceDefaults, routingErr := resolveInferenceRoutingDefaultsForUpdate(ctx, inferenceRouting, qRecord.ClusterId, routingAdapter)
+		if routingErr != nil {
+			return nil, SubmissionErrorToApiError(routingErr)
+		}
+		if routingErr := applyInferenceRouting(routingAdapter, inferenceDefaults, effectiveManifest, configuration, qRecord.Name); routingErr != nil {
+			return nil, SubmissionErrorToApiError(routingErr)
+		}
 		qRecord.Configuration = configuration
 	}
 
@@ -894,7 +969,17 @@ func (w *WorkloadsV2Impl) updateWorkloadV2(ctx context.Context, workloadId strin
 		qRecord.Configuration.PodOwnershipLabelsStamped = true
 	}
 
-	dbErr = dao.DbUpsertWorkload(ctx, qRecord)
+	if outgoing != nil {
+		if err := validateEffectiveManifestIdentity(outgoing.EffectiveManifest, qRecord.EffectiveManifest); err != nil {
+			return nil, err
+		}
+		if archiveErr := archiveWorkloadManifest(ctx, outgoing); archiveErr != nil {
+			return nil, archiveErr
+		}
+		dbErr = dao.DbReplaceWorkloadConfiguration(ctx, qRecord, outgoing.UpdateCount)
+	} else {
+		dbErr = dao.DbUpsertWorkload(ctx, qRecord)
+	}
 	if dbErr != nil {
 		return nil, dbErr
 	}
@@ -903,7 +988,9 @@ func (w *WorkloadsV2Impl) updateWorkloadV2(ctx context.Context, workloadId strin
 	}
 
 	responsePayload := qRecord.ToWorkloadV2()
-	if !options.skipAuth {
+	if options.translatedFromNative {
+		responsePayload.Metadata.UpdateCount = qRecord.UpdateCount
+	} else {
 		redactWorkloadV2SensitiveValues(&responsePayload)
 	}
 
@@ -930,7 +1017,7 @@ func (w *WorkloadsV2Impl) DeleteWorkloadV2(ctx context.Context, workloadId strin
 	qRecord.UpdatedBy = subjectId
 	qRecord.UpdatedAt = time.Now()
 
-	delErr := dao.DbUpsertWorkload(ctx, qRecord)
+	delErr := dao.DbMarkWorkloadDeleted(ctx, qRecord)
 	if delErr != nil {
 		return nil, delErr
 	}
@@ -990,7 +1077,7 @@ func (w *WorkloadsV2Impl) ProcessBatch(ctx context.Context, batch api.WorkloadsV
 			qRecord.UpdatedBy = subjectId
 			qRecord.UpdatedAt = time.Now()
 
-			if delErr := dao.DbUpsertWorkload(ctx, qRecord); delErr != nil {
+			if delErr := dao.DbMarkWorkloadDeleted(ctx, qRecord); delErr != nil {
 				response.Failed = append(response.Failed, api.BatchResponseFailureItem{
 					Id:      id,
 					Code:    delErr.Code,
@@ -1276,6 +1363,11 @@ func (w *WorkloadsV2Impl) UpdateWorkloadNetworkingConfig(ctx context.Context, wo
 	if dbErr != nil {
 		return dbErr
 	}
+	// This path has no inferenceRouting to resolve the block again, and the
+	// caller cannot submit one; replacing the networking would drop it.
+	if hasInferenceRouting(qRecord.Configuration) {
+		return SubmissionErrorToApiError(NewConfigurationError(inferenceRoutingNetworkingOnlyUpdateMessage))
+	}
 
 	if networkingErr := validateWorkloadV2NetworkingForCluster(ctx, qRecord.ClusterId, qRecord.Name, netCfg, networkingSubmissionProfileForRecord(qRecord)); networkingErr != nil {
 		return SubmissionErrorToApiError(networkingErr)
@@ -1358,6 +1450,12 @@ func validateNetworkingEndpoints(endpoints []api.NetworkingEndpoint) *api.Submis
 		field := fmt.Sprintf("metadata.configuration.networking[%d]", i)
 		hasService := endpoint.Services != nil && len(*endpoint.Services) > 0
 		access := endpoint.ExternalAccess
+		if access != nil && access.Inference != nil {
+			// Workloads Manager resolves inference routing after validation. A
+			// caller-supplied block would bypass project policy (objective priority,
+			// model rewrites) and the administrator's Gateway and EPP defaults.
+			return NewConfigurationError(field + ".externalAccess.inference is set by the server and cannot be submitted")
+		}
 		hasExposure := access != nil && (access.Ingress != nil || access.Route != nil || access.HttpRoute != nil)
 		if !hasService && !hasExposure {
 			return NewConfigurationError(field + " must contain a service or externalAccess with an Ingress, Route, or HTTPRoute")
@@ -1406,6 +1504,7 @@ func cloneExternalAccess(access *api.ExternalAccess) *api.ExternalAccess {
 		Ingress:   cloneInterfaceMapPtr(access.Ingress),
 		Route:     cloneInterfaceMapPtr(access.Route),
 		HttpRoute: cloneInterfaceMapPtr(access.HttpRoute),
+		Inference: cloneExternalAccessInference(access.Inference),
 	}
 }
 
@@ -1484,6 +1583,13 @@ func cloneStringMapPtr(in *map[string]string) *map[string]string {
 		out[key] = value
 	}
 	return &out
+}
+
+func cloneExternalAccessInference(in *api.ExternalAccessInference) *api.ExternalAccessInference {
+	if in == nil {
+		return nil
+	}
+	return &api.ExternalAccessInference{Epp: cloneInterfaceMap(in.Epp)}
 }
 
 func cloneInterfaceMapPtr(in *map[string]interface{}) *map[string]interface{} {
@@ -1657,8 +1763,8 @@ func (w *WorkloadsV2Impl) setWorkloadRunState(ctx context.Context, workloadId st
 	// The stored DesiredPhase only reflects run-state changes made through this API. It does not
 	// capture cluster-driven transitions (e.g. a workload suspended by the runtime-rules or one
 	// that has failed). We therefore consult the actual phase from the workloads service and gate
-	// suspend/resume on it, matching V1 behavior. When the actual phase is unavailable we fall back
-	// to DesiredPhase so the operation still works when the workloads service can't be reached.
+	// suspend/resume on it, matching V1 behavior. When the actual phase is unavailable we use
+	// DesiredPhase for this eligibility check.
 	// Temporary solution: actualPhase is fetched from the workloads service directly.
 	// This should be replaced once get logic is fully handled within the workloads-manager.
 	actualPhase := w.getActualPhase(ctx, workloadId)
@@ -1707,7 +1813,13 @@ func (w *WorkloadsV2Impl) setWorkloadRunState(ctx context.Context, workloadId st
 		return nil, patchErr
 	}
 
-	if request.Value == api.RUNSTATE_SUSPEND {
+	if isPublicYAMLSubmission(qRecord) {
+		if archiveErr := archiveWorkloadManifest(ctx, qRecord); archiveErr != nil {
+			return nil, archiveErr
+		}
+	}
+
+	if suspend {
 		qRecord.DesiredPhase = string(api.DESIREDPHASE_STOPPED)
 	} else {
 		qRecord.DesiredPhase = string(api.DESIREDPHASE_RUNNING)

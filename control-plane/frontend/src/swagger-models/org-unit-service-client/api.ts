@@ -1786,7 +1786,8 @@ export const DepartmentNodePoolResourcesFilterSortFields = {
     OrgUnitName: 'orgUnitName',
     ClusterId: 'clusterId',
     GpuDeserved: 'gpuDeserved',
-    GpuOverQuotaWeight: 'gpuOverQuotaWeight'
+    GpuOverQuotaWeight: 'gpuOverQuotaWeight',
+    GpuLimit: 'gpuLimit'
 } as const;
 
 export type DepartmentNodePoolResourcesFilterSortFields = typeof DepartmentNodePoolResourcesFilterSortFields[keyof typeof DepartmentNodePoolResourcesFilterSortFields];
@@ -1881,7 +1882,7 @@ export interface DepartmentStatusUpdateRequest {
  */
 export interface DepartmentSumResponse {
     /**
-     * 
+     * The sum of the GPU over-quota weights the scheduler uses. With adjustable weights, a weight that isn\'t set counts as 1 and a negative weight counts as 0. In a node pool with guaranteed quota and without adjustable weights, each weight follows the guaranteed GPU quota: a quota of 0 counts as 0.01, an unlimited quota counts as 0, and a quota that isn\'t set counts as 1.
      * @type {number}
      * @memberof DepartmentSumResponse
      */
@@ -1892,6 +1893,12 @@ export interface DepartmentSumResponse {
      * @memberof DepartmentSumResponse
      */
     'deservedSum': number;
+    /**
+     * The sums for each rank that has at least one row, or an empty list when no row matches. Returned only when groupBy is rank.
+     * @type {Array<NodePoolResourcesRankSum>}
+     * @memberof DepartmentSumResponse
+     */
+    'ranks'?: Array<NodePoolResourcesRankSum>;
 }
 /**
  * 
@@ -2357,7 +2364,7 @@ export interface FailedNodePoolResourcesPatchRequest {
  */
 export interface FairShareSimulationGpuSettings {
     /**
-     * The GPU quota; -1 means unlimited. Values between -1 and 0 are rejected.
+     * The GPU quota; -1 means unlimited. Values between -1 and 0 are rejected. Ignored while quota is off.
      * @type {number}
      * @memberof FairShareSimulationGpuSettings
      */
@@ -2376,7 +2383,7 @@ export interface FairShareSimulationGpuSettings {
     'overQuotaWeight'?: number | null;
 }
 /**
- * The node pool as it is in the form.
+ * The node pool to simulate, saved or not.
  * @export
  * @interface FairShareSimulationNodePool
  */
@@ -2432,14 +2439,14 @@ export interface FairShareSimulationNodePoolSchedulingCapabilities {
      */
     'adjustableWeights': boolean;
     /**
-     * Whether GPU limits apply. Only allowed when quota is true.
+     * Whether GPU limits apply.
      * @type {boolean}
      * @memberof FairShareSimulationNodePoolSchedulingCapabilities
      */
     'limits': boolean;
 }
 /**
- * A requested org unit with its unsaved changes. Each field replaces the stored value on its own; omitted fields keep it. `demand` is the GPUs the org unit asks for (the dragged slider), capped by its limit; without it, half the node pool\'s capacity. 
+ * A requested org unit with its unsaved changes. Each field replaces the stored value on its own; omitted fields keep it. `demand` is the GPUs the org unit asks for, capped by its limit; without it, half the node pool\'s capacity. 
  * @export
  * @interface FairShareSimulationOrgUnit
  */
@@ -2470,7 +2477,7 @@ export interface FairShareSimulationOrgUnit {
     'demand'?: FairShareSimulationOrgUnitDemand | null;
 }
 /**
- * The dragged slider, capped by the limit. Omitted or null asks for half the capacity.
+ * The GPUs the org unit asks for, capped by its limit. Omitted or null asks for half the capacity.
  * @export
  * @interface FairShareSimulationOrgUnitDemand
  */
@@ -2489,7 +2496,7 @@ export interface FairShareSimulationOrgUnitDemand {
  */
 export interface FairShareSimulationOrgUnitGpu {
     /**
-     * The GPU quota; -1 means unlimited. Values between -1 and 0 are rejected.
+     * The GPU quota; -1 means unlimited. Values between -1 and 0 are rejected. Ignored while quota is off.
      * @type {number}
      * @memberof FairShareSimulationOrgUnitGpu
      */
@@ -2542,7 +2549,7 @@ export type FairShareSimulationRank = typeof FairShareSimulationRank[keyof typeo
 
 
 /**
- * A scenario to simulate: the node pool as it is in the form and the org units the form shows, with their unsaved changes. Every org unit without a demand asks for half the node pool\'s capacity, capped by its limit. For departments, every department competes; the node pool and department forms both send departments. For projects, the other departments ask for nothing, and the parent asks for the sum of its projects\' demand, capped by its limit. 
+ * A scenario to simulate: the node pool and the org units to return, with their unsaved changes. Every org unit without a demand asks for half the node pool\'s capacity, capped by its limit. For departments, every department competes. For projects, the other departments ask for nothing, and the parent asks for the sum of its projects\' demand, capped by its limit. 
  * @export
  * @interface FairShareSimulationRequest
  */
@@ -2566,7 +2573,7 @@ export interface FairShareSimulationRequest {
      */
     'parent'?: FairShareSimulationRequestParent | null;
     /**
-     * The org units to return, with their unsaved changes. Send the rows the screen shows and every edited row: an edit that isn\'t sent is lost. 
+     * The org units to return, with their unsaved changes. Every org unit with an unsaved change must be sent: a change that isn\'t sent isn\'t simulated. 
      * @type {Array<FairShareSimulationOrgUnit>}
      * @memberof FairShareSimulationRequest
      */
@@ -2688,7 +2695,7 @@ export interface FairShareSimulationResult {
     'weightShareInRank': number;
 }
 /**
- * The node pool\'s scheduling capabilities as set in the form, saved or not.
+ * The node pool\'s scheduling capabilities to simulate, saved or not.
  * @export
  * @interface FairShareSimulationSchedulingCapabilities
  */
@@ -2712,7 +2719,7 @@ export interface FairShareSimulationSchedulingCapabilities {
      */
     'adjustableWeights': boolean;
     /**
-     * Whether GPU limits apply. Only allowed when quota is true.
+     * Whether GPU limits apply.
      * @type {boolean}
      * @memberof FairShareSimulationSchedulingCapabilities
      */
@@ -3680,6 +3687,37 @@ export interface NodePoolResourcesPatchRequest {
 /**
  * 
  * @export
+ * @interface NodePoolResourcesRankSum
+ */
+export interface NodePoolResourcesRankSum {
+    /**
+     * The rank the scheduler uses. A stored rank it doesn\'t know is counted in the default rank.
+     * @type {string}
+     * @memberof NodePoolResourcesRankSum
+     */
+    'rank': string;
+    /**
+     * The number of rows in the rank.
+     * @type {number}
+     * @memberof NodePoolResourcesRankSum
+     */
+    'count': number;
+    /**
+     * The rank\'s sum of GPU over-quota weights, counted as in the total.
+     * @type {number}
+     * @memberof NodePoolResourcesRankSum
+     */
+    'weightsSum': number;
+    /**
+     * The rank\'s sum of guaranteed GPU quotas, or -1 when any of them is unlimited.
+     * @type {number}
+     * @memberof NodePoolResourcesRankSum
+     */
+    'deservedSum': number;
+}
+/**
+ * 
+ * @export
  * @interface NodeType
  */
 export interface NodeType {
@@ -3804,7 +3842,8 @@ export interface NodeTypesPerWorkload {
 
 export const NodepoolResourcesResetAction = {
     CpuQuotasToDefault: 'CPU_QUOTAS_TO_DEFAULT',
-    LimitsToDefault: 'LIMITS_TO_DEFAULT'
+    LimitsToDefault: 'LIMITS_TO_DEFAULT',
+    NegativeWeightsToDefault: 'NEGATIVE_WEIGHTS_TO_DEFAULT'
 } as const;
 
 export type NodepoolResourcesResetAction = typeof NodepoolResourcesResetAction[keyof typeof NodepoolResourcesResetAction];
@@ -5039,7 +5078,8 @@ export const ProjectNodePoolResourcesFilterSortFields = {
     OrgUnitName: 'orgUnitName',
     ClusterId: 'clusterId',
     GpuDeserved: 'gpuDeserved',
-    GpuOverQuotaWeight: 'gpuOverQuotaWeight'
+    GpuOverQuotaWeight: 'gpuOverQuotaWeight',
+    GpuLimit: 'gpuLimit'
 } as const;
 
 export type ProjectNodePoolResourcesFilterSortFields = typeof ProjectNodePoolResourcesFilterSortFields[keyof typeof ProjectNodePoolResourcesFilterSortFields];
@@ -7463,11 +7503,23 @@ export interface SubmissionError {
  */
 export interface SumResponse {
     /**
-     * 
+     * The sum of the GPU over-quota weights the scheduler uses. With adjustable weights, a weight that isn\'t set counts as 1 and a negative weight counts as 0. In a node pool with guaranteed quota and without adjustable weights, each weight follows the guaranteed GPU quota: a quota of 0 counts as 0.01, an unlimited quota counts as 0, and a quota that isn\'t set counts as 1.
      * @type {number}
      * @memberof SumResponse
      */
     'weightsSum': number;
+    /**
+     * The sum of the guaranteed GPU quotas, or -1 when any of them is unlimited.
+     * @type {number}
+     * @memberof SumResponse
+     */
+    'deservedSum': number;
+    /**
+     * The sums for each rank that has at least one row, or an empty list when no row matches. Returned only when groupBy is rank.
+     * @type {Array<NodePoolResourcesRankSum>}
+     * @memberof SumResponse
+     */
+    'ranks'?: Array<NodePoolResourcesRankSum>;
 }
 /**
  * 
@@ -7707,7 +7759,7 @@ export const DepartmentsApiAxiosParamCreator = function (configuration?: Configu
         /**
          * Count departments node pool resources
          * @summary Count departments node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {string} [search] Filter results by a free text search.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -8062,7 +8114,7 @@ export const DepartmentsApiAxiosParamCreator = function (configuration?: Configu
         /**
          * List departments node pool resources
          * @summary Get departments node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {DepartmentNodePoolResourcesFilterSortFields} [sortBy] Sort results by a parameters.
          * @param {'asc' | 'desc'} [sortOrder] Sort results in descending or ascending order.
          * @param {number} [offset] The offset of the first item returned in the collection.
@@ -8456,10 +8508,11 @@ export const DepartmentsApiAxiosParamCreator = function (configuration?: Configu
          * @summary sum departments node pool resources
          * @param {string} nodepoolId The unique id identifying the Node Pool.
          * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {'rank'} [groupBy] Also return the sums for each rank, in &#x60;ranks&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        sumDepartmentNodePoolResources: async (nodepoolId: string, filterBy?: Array<string>, options: AxiosRequestConfig = {}): Promise<RequestArgs> => {
+        sumDepartmentNodePoolResources: async (nodepoolId: string, filterBy?: Array<string>, groupBy?: 'rank', options: AxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'nodepoolId' is not null or undefined
             assertParamExists('sumDepartmentNodePoolResources', 'nodepoolId', nodepoolId)
             const localVarPath = `/api/v1/org-unit/departments/node-pool-resources/sum`;
@@ -8484,6 +8537,10 @@ export const DepartmentsApiAxiosParamCreator = function (configuration?: Configu
 
             if (filterBy) {
                 localVarQueryParameter['filterBy'] = filterBy.join(COLLECTION_FORMATS.csv);
+            }
+
+            if (groupBy !== undefined) {
+                localVarQueryParameter['groupBy'] = groupBy;
             }
 
 
@@ -8653,7 +8710,7 @@ export const DepartmentsApiFp = function(configuration?: Configuration) {
         /**
          * Count departments node pool resources
          * @summary Count departments node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {string} [search] Filter results by a free text search.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -8748,7 +8805,7 @@ export const DepartmentsApiFp = function(configuration?: Configuration) {
         /**
          * List departments node pool resources
          * @summary Get departments node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {DepartmentNodePoolResourcesFilterSortFields} [sortBy] Sort results by a parameters.
          * @param {'asc' | 'desc'} [sortOrder] Sort results in descending or ascending order.
          * @param {number} [offset] The offset of the first item returned in the collection.
@@ -8848,11 +8905,12 @@ export const DepartmentsApiFp = function(configuration?: Configuration) {
          * @summary sum departments node pool resources
          * @param {string} nodepoolId The unique id identifying the Node Pool.
          * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {'rank'} [groupBy] Also return the sums for each rank, in &#x60;ranks&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async sumDepartmentNodePoolResources(nodepoolId: string, filterBy?: Array<string>, options?: AxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DepartmentSumResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.sumDepartmentNodePoolResources(nodepoolId, filterBy, options);
+        async sumDepartmentNodePoolResources(nodepoolId: string, filterBy?: Array<string>, groupBy?: 'rank', options?: AxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<DepartmentSumResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.sumDepartmentNodePoolResources(nodepoolId, filterBy, groupBy, options);
             return createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration);
         },
         /**
@@ -8914,7 +8972,7 @@ export const DepartmentsApiFactory = function (configuration?: Configuration, ba
         /**
          * Count departments node pool resources
          * @summary Count departments node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {string} [search] Filter results by a free text search.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -9001,7 +9059,7 @@ export const DepartmentsApiFactory = function (configuration?: Configuration, ba
         /**
          * List departments node pool resources
          * @summary Get departments node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {DepartmentNodePoolResourcesFilterSortFields} [sortBy] Sort results by a parameters.
          * @param {'asc' | 'desc'} [sortOrder] Sort results in descending or ascending order.
          * @param {number} [offset] The offset of the first item returned in the collection.
@@ -9094,11 +9152,12 @@ export const DepartmentsApiFactory = function (configuration?: Configuration, ba
          * @summary sum departments node pool resources
          * @param {string} nodepoolId The unique id identifying the Node Pool.
          * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {'rank'} [groupBy] Also return the sums for each rank, in &#x60;ranks&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        sumDepartmentNodePoolResources(nodepoolId: string, filterBy?: Array<string>, options?: any): AxiosPromise<DepartmentSumResponse> {
-            return localVarFp.sumDepartmentNodePoolResources(nodepoolId, filterBy, options).then((request) => request(axios, basePath));
+        sumDepartmentNodePoolResources(nodepoolId: string, filterBy?: Array<string>, groupBy?: 'rank', options?: any): AxiosPromise<DepartmentSumResponse> {
+            return localVarFp.sumDepartmentNodePoolResources(nodepoolId, filterBy, groupBy, options).then((request) => request(axios, basePath));
         },
         /**
          * Update department by Id
@@ -9158,7 +9217,7 @@ export class DepartmentsApi extends BaseAPI {
     /**
      * Count departments node pool resources
      * @summary Count departments node pool resources
-     * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+     * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
      * @param {string} [search] Filter results by a free text search.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -9261,7 +9320,7 @@ export class DepartmentsApi extends BaseAPI {
     /**
      * List departments node pool resources
      * @summary Get departments node pool resources
-     * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+     * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
      * @param {DepartmentNodePoolResourcesFilterSortFields} [sortBy] Sort results by a parameters.
      * @param {'asc' | 'desc'} [sortOrder] Sort results in descending or ascending order.
      * @param {number} [offset] The offset of the first item returned in the collection.
@@ -9368,12 +9427,13 @@ export class DepartmentsApi extends BaseAPI {
      * @summary sum departments node pool resources
      * @param {string} nodepoolId The unique id identifying the Node Pool.
      * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+     * @param {'rank'} [groupBy] Also return the sums for each rank, in &#x60;ranks&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof DepartmentsApi
      */
-    public sumDepartmentNodePoolResources(nodepoolId: string, filterBy?: Array<string>, options?: AxiosRequestConfig) {
-        return DepartmentsApiFp(this.configuration).sumDepartmentNodePoolResources(nodepoolId, filterBy, options).then((request) => request(this.axios, this.basePath));
+    public sumDepartmentNodePoolResources(nodepoolId: string, filterBy?: Array<string>, groupBy?: 'rank', options?: AxiosRequestConfig) {
+        return DepartmentsApiFp(this.configuration).sumDepartmentNodePoolResources(nodepoolId, filterBy, groupBy, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
@@ -10795,7 +10855,7 @@ export const OrgUnitApiAxiosParamCreator = function (configuration?: Configurati
             };
         },
         /**
-         * Computes the GPUs the scheduler would give org units of a node pool for a scenario: the node pool\'s capacity and scheduling capabilities as set in the form, and the org units to return with their unsaved changes. The calculation covers every department of the node pool, and for projects every project of the parent, including ones the caller can\'t read; the response holds only the requested org units. Org units not in the request keep their stored settings and ask for half the capacity. Nothing is saved. The same scenario gives the same result for every caller.  Only saved org units can be simulated; the department and project create forms are out of scope.  400 covers, besides the schema: `parent` missing for projects or set for departments; a rank, limit or weight the capabilities turn off; a quota or limit between -1 and 0; a limit below the quota; a duplicate id; and an org unit that isn\'t on the node pool, isn\'t readable by the caller, or (for projects) isn\'t the parent\'s. These all return the same message as an unknown id, so hidden org units aren\'t revealed: an unreadable org unit is a 400, not a 403.  Authorization: simulating departments requires read on departments, and simulating projects requires read on projects, in some scope; otherwise 403. The handler checks it, since the required permission depends on `orgUnitType`. 
+         * Computes the GPUs the scheduler would give org units of a node pool for a scenario: a node pool capacity and scheduling capabilities, saved or not, and the org units to return with their unsaved changes. The calculation covers every department of the node pool, and for projects every project of the parent, including ones the caller can\'t read; the response holds only the requested org units. Org units not in the request keep their stored settings and ask for half the capacity. Nothing is saved. The same scenario gives the same result for every caller.  Only saved org units can be simulated; an org unit that doesn\'t exist yet can\'t be part of the scenario.  400 covers, besides the schema: `parent` missing for projects or set for departments; limits on while quota is off; a rank or limit the capabilities turn off (a quota is ignored while quota is off, and a weight while adjustableWeights is off); a quota or limit between -1 and 0; a limit below the quota; a duplicate id; and an org unit that isn\'t on the node pool, isn\'t readable by the caller, or (for projects) isn\'t the parent\'s. These all return the same message as an unknown id, so hidden org units aren\'t revealed: an unreadable org unit is a 400, not a 403.  Authorization: simulating departments requires read on departments, and simulating projects requires read on projects, in some scope; otherwise 403. The handler checks it, since the required permission depends on `orgUnitType`. 
          * @summary Simulate the fair share of a node pool\'s org units
          * @param {string} nodepoolId The unique id identifying the Node Pool.
          * @param {FairShareSimulationRequest} fairShareSimulationRequest 
@@ -10964,7 +11024,7 @@ export const OrgUnitApiFp = function(configuration?: Configuration) {
             return createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration);
         },
         /**
-         * Computes the GPUs the scheduler would give org units of a node pool for a scenario: the node pool\'s capacity and scheduling capabilities as set in the form, and the org units to return with their unsaved changes. The calculation covers every department of the node pool, and for projects every project of the parent, including ones the caller can\'t read; the response holds only the requested org units. Org units not in the request keep their stored settings and ask for half the capacity. Nothing is saved. The same scenario gives the same result for every caller.  Only saved org units can be simulated; the department and project create forms are out of scope.  400 covers, besides the schema: `parent` missing for projects or set for departments; a rank, limit or weight the capabilities turn off; a quota or limit between -1 and 0; a limit below the quota; a duplicate id; and an org unit that isn\'t on the node pool, isn\'t readable by the caller, or (for projects) isn\'t the parent\'s. These all return the same message as an unknown id, so hidden org units aren\'t revealed: an unreadable org unit is a 400, not a 403.  Authorization: simulating departments requires read on departments, and simulating projects requires read on projects, in some scope; otherwise 403. The handler checks it, since the required permission depends on `orgUnitType`. 
+         * Computes the GPUs the scheduler would give org units of a node pool for a scenario: a node pool capacity and scheduling capabilities, saved or not, and the org units to return with their unsaved changes. The calculation covers every department of the node pool, and for projects every project of the parent, including ones the caller can\'t read; the response holds only the requested org units. Org units not in the request keep their stored settings and ask for half the capacity. Nothing is saved. The same scenario gives the same result for every caller.  Only saved org units can be simulated; an org unit that doesn\'t exist yet can\'t be part of the scenario.  400 covers, besides the schema: `parent` missing for projects or set for departments; limits on while quota is off; a rank or limit the capabilities turn off (a quota is ignored while quota is off, and a weight while adjustableWeights is off); a quota or limit between -1 and 0; a limit below the quota; a duplicate id; and an org unit that isn\'t on the node pool, isn\'t readable by the caller, or (for projects) isn\'t the parent\'s. These all return the same message as an unknown id, so hidden org units aren\'t revealed: an unreadable org unit is a 400, not a 403.  Authorization: simulating departments requires read on departments, and simulating projects requires read on projects, in some scope; otherwise 403. The handler checks it, since the required permission depends on `orgUnitType`. 
          * @summary Simulate the fair share of a node pool\'s org units
          * @param {string} nodepoolId The unique id identifying the Node Pool.
          * @param {FairShareSimulationRequest} fairShareSimulationRequest 
@@ -11065,7 +11125,7 @@ export const OrgUnitApiFactory = function (configuration?: Configuration, basePa
             return localVarFp.orgsNodePoolSummary(nodepoolId, nodepoolSummaryType, options).then((request) => request(axios, basePath));
         },
         /**
-         * Computes the GPUs the scheduler would give org units of a node pool for a scenario: the node pool\'s capacity and scheduling capabilities as set in the form, and the org units to return with their unsaved changes. The calculation covers every department of the node pool, and for projects every project of the parent, including ones the caller can\'t read; the response holds only the requested org units. Org units not in the request keep their stored settings and ask for half the capacity. Nothing is saved. The same scenario gives the same result for every caller.  Only saved org units can be simulated; the department and project create forms are out of scope.  400 covers, besides the schema: `parent` missing for projects or set for departments; a rank, limit or weight the capabilities turn off; a quota or limit between -1 and 0; a limit below the quota; a duplicate id; and an org unit that isn\'t on the node pool, isn\'t readable by the caller, or (for projects) isn\'t the parent\'s. These all return the same message as an unknown id, so hidden org units aren\'t revealed: an unreadable org unit is a 400, not a 403.  Authorization: simulating departments requires read on departments, and simulating projects requires read on projects, in some scope; otherwise 403. The handler checks it, since the required permission depends on `orgUnitType`. 
+         * Computes the GPUs the scheduler would give org units of a node pool for a scenario: a node pool capacity and scheduling capabilities, saved or not, and the org units to return with their unsaved changes. The calculation covers every department of the node pool, and for projects every project of the parent, including ones the caller can\'t read; the response holds only the requested org units. Org units not in the request keep their stored settings and ask for half the capacity. Nothing is saved. The same scenario gives the same result for every caller.  Only saved org units can be simulated; an org unit that doesn\'t exist yet can\'t be part of the scenario.  400 covers, besides the schema: `parent` missing for projects or set for departments; limits on while quota is off; a rank or limit the capabilities turn off (a quota is ignored while quota is off, and a weight while adjustableWeights is off); a quota or limit between -1 and 0; a limit below the quota; a duplicate id; and an org unit that isn\'t on the node pool, isn\'t readable by the caller, or (for projects) isn\'t the parent\'s. These all return the same message as an unknown id, so hidden org units aren\'t revealed: an unreadable org unit is a 400, not a 403.  Authorization: simulating departments requires read on departments, and simulating projects requires read on projects, in some scope; otherwise 403. The handler checks it, since the required permission depends on `orgUnitType`. 
          * @summary Simulate the fair share of a node pool\'s org units
          * @param {string} nodepoolId The unique id identifying the Node Pool.
          * @param {FairShareSimulationRequest} fairShareSimulationRequest 
@@ -11178,7 +11238,7 @@ export class OrgUnitApi extends BaseAPI {
     }
 
     /**
-     * Computes the GPUs the scheduler would give org units of a node pool for a scenario: the node pool\'s capacity and scheduling capabilities as set in the form, and the org units to return with their unsaved changes. The calculation covers every department of the node pool, and for projects every project of the parent, including ones the caller can\'t read; the response holds only the requested org units. Org units not in the request keep their stored settings and ask for half the capacity. Nothing is saved. The same scenario gives the same result for every caller.  Only saved org units can be simulated; the department and project create forms are out of scope.  400 covers, besides the schema: `parent` missing for projects or set for departments; a rank, limit or weight the capabilities turn off; a quota or limit between -1 and 0; a limit below the quota; a duplicate id; and an org unit that isn\'t on the node pool, isn\'t readable by the caller, or (for projects) isn\'t the parent\'s. These all return the same message as an unknown id, so hidden org units aren\'t revealed: an unreadable org unit is a 400, not a 403.  Authorization: simulating departments requires read on departments, and simulating projects requires read on projects, in some scope; otherwise 403. The handler checks it, since the required permission depends on `orgUnitType`. 
+     * Computes the GPUs the scheduler would give org units of a node pool for a scenario: a node pool capacity and scheduling capabilities, saved or not, and the org units to return with their unsaved changes. The calculation covers every department of the node pool, and for projects every project of the parent, including ones the caller can\'t read; the response holds only the requested org units. Org units not in the request keep their stored settings and ask for half the capacity. Nothing is saved. The same scenario gives the same result for every caller.  Only saved org units can be simulated; an org unit that doesn\'t exist yet can\'t be part of the scenario.  400 covers, besides the schema: `parent` missing for projects or set for departments; limits on while quota is off; a rank or limit the capabilities turn off (a quota is ignored while quota is off, and a weight while adjustableWeights is off); a quota or limit between -1 and 0; a limit below the quota; a duplicate id; and an org unit that isn\'t on the node pool, isn\'t readable by the caller, or (for projects) isn\'t the parent\'s. These all return the same message as an unknown id, so hidden org units aren\'t revealed: an unreadable org unit is a 400, not a 403.  Authorization: simulating departments requires read on departments, and simulating projects requires read on projects, in some scope; otherwise 403. The handler checks it, since the required permission depends on `orgUnitType`. 
      * @summary Simulate the fair share of a node pool\'s org units
      * @param {string} nodepoolId The unique id identifying the Node Pool.
      * @param {FairShareSimulationRequest} fairShareSimulationRequest 
@@ -11296,7 +11356,7 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
         /**
          * Count projects node pool resources
          * @summary Count projects node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {string} [search] Filter results by a free text search.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -11697,7 +11757,7 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
         /**
          * List projects node pool resources
          * @summary Get projects node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {ProjectNodePoolResourcesFilterSortFields} [sortBy] Sort results by a parameters.
          * @param {'asc' | 'desc'} [sortOrder] Sort results in descending or ascending order.
          * @param {number} [offset] The offset of the first item returned in the collection.
@@ -12169,10 +12229,11 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
          * @summary sum projects node pool resources
          * @param {string} nodepoolId The unique id identifying the Node Pool.
          * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {'rank'} [groupBy] Also return the sums for each rank, in &#x60;ranks&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        sumProjectNodePoolResources: async (nodepoolId: string, filterBy?: Array<string>, options: AxiosRequestConfig = {}): Promise<RequestArgs> => {
+        sumProjectNodePoolResources: async (nodepoolId: string, filterBy?: Array<string>, groupBy?: 'rank', options: AxiosRequestConfig = {}): Promise<RequestArgs> => {
             // verify required parameter 'nodepoolId' is not null or undefined
             assertParamExists('sumProjectNodePoolResources', 'nodepoolId', nodepoolId)
             const localVarPath = `/api/v1/org-unit/projects/node-pool-resources/sum`;
@@ -12197,6 +12258,10 @@ export const ProjectsApiAxiosParamCreator = function (configuration?: Configurat
 
             if (filterBy) {
                 localVarQueryParameter['filterBy'] = filterBy.join(COLLECTION_FORMATS.csv);
+            }
+
+            if (groupBy !== undefined) {
+                localVarQueryParameter['groupBy'] = groupBy;
             }
 
 
@@ -12414,7 +12479,7 @@ export const ProjectsApiFp = function(configuration?: Configuration) {
         /**
          * Count projects node pool resources
          * @summary Count projects node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {string} [search] Filter results by a free text search.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -12518,7 +12583,7 @@ export const ProjectsApiFp = function(configuration?: Configuration) {
         /**
          * List projects node pool resources
          * @summary Get projects node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {ProjectNodePoolResourcesFilterSortFields} [sortBy] Sort results by a parameters.
          * @param {'asc' | 'desc'} [sortOrder] Sort results in descending or ascending order.
          * @param {number} [offset] The offset of the first item returned in the collection.
@@ -12637,11 +12702,12 @@ export const ProjectsApiFp = function(configuration?: Configuration) {
          * @summary sum projects node pool resources
          * @param {string} nodepoolId The unique id identifying the Node Pool.
          * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {'rank'} [groupBy] Also return the sums for each rank, in &#x60;ranks&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        async sumProjectNodePoolResources(nodepoolId: string, filterBy?: Array<string>, options?: AxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SumResponse>> {
-            const localVarAxiosArgs = await localVarAxiosParamCreator.sumProjectNodePoolResources(nodepoolId, filterBy, options);
+        async sumProjectNodePoolResources(nodepoolId: string, filterBy?: Array<string>, groupBy?: 'rank', options?: AxiosRequestConfig): Promise<(axios?: AxiosInstance, basePath?: string) => AxiosPromise<SumResponse>> {
+            const localVarAxiosArgs = await localVarAxiosParamCreator.sumProjectNodePoolResources(nodepoolId, filterBy, groupBy, options);
             return createRequestFunction(localVarAxiosArgs, globalAxios, BASE_PATH, configuration);
         },
         /**
@@ -12724,7 +12790,7 @@ export const ProjectsApiFactory = function (configuration?: Configuration, baseP
         /**
          * Count projects node pool resources
          * @summary Count projects node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {string} [search] Filter results by a free text search.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
@@ -12820,7 +12886,7 @@ export const ProjectsApiFactory = function (configuration?: Configuration, baseP
         /**
          * List projects node pool resources
          * @summary Get projects node pool resources
-         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
          * @param {ProjectNodePoolResourcesFilterSortFields} [sortBy] Sort results by a parameters.
          * @param {'asc' | 'desc'} [sortOrder] Sort results in descending or ascending order.
          * @param {number} [offset] The offset of the first item returned in the collection.
@@ -12931,11 +12997,12 @@ export const ProjectsApiFactory = function (configuration?: Configuration, baseP
          * @summary sum projects node pool resources
          * @param {string} nodepoolId The unique id identifying the Node Pool.
          * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+         * @param {'rank'} [groupBy] Also return the sums for each rank, in &#x60;ranks&#x60;.
          * @param {*} [options] Override http request option.
          * @throws {RequiredError}
          */
-        sumProjectNodePoolResources(nodepoolId: string, filterBy?: Array<string>, options?: any): AxiosPromise<SumResponse> {
-            return localVarFp.sumProjectNodePoolResources(nodepoolId, filterBy, options).then((request) => request(axios, basePath));
+        sumProjectNodePoolResources(nodepoolId: string, filterBy?: Array<string>, groupBy?: 'rank', options?: any): AxiosPromise<SumResponse> {
+            return localVarFp.sumProjectNodePoolResources(nodepoolId, filterBy, groupBy, options).then((request) => request(axios, basePath));
         },
         /**
          * 
@@ -13017,7 +13084,7 @@ export class ProjectsApi extends BaseAPI {
     /**
      * Count projects node pool resources
      * @summary Count projects node pool resources
-     * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+     * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
      * @param {string} [search] Filter results by a free text search.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -13129,7 +13196,7 @@ export class ProjectsApi extends BaseAPI {
     /**
      * List projects node pool resources
      * @summary Get projects node pool resources
-     * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+     * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;. gpuLimit treats a missing limit as -1 (unlimited), so gpuLimit!&#x3D;-1 matches only org units with a GPU limit.
      * @param {ProjectNodePoolResourcesFilterSortFields} [sortBy] Sort results by a parameters.
      * @param {'asc' | 'desc'} [sortOrder] Sort results in descending or ascending order.
      * @param {number} [offset] The offset of the first item returned in the collection.
@@ -13256,12 +13323,13 @@ export class ProjectsApi extends BaseAPI {
      * @summary sum projects node pool resources
      * @param {string} nodepoolId The unique id identifying the Node Pool.
      * @param {Array<string>} [filterBy] Filter results by a parameter. Use the format field-name operator value. Operators are &#x3D;&#x3D; Equals, !&#x3D; Not equals, &lt;&#x3D; Less than or equal, &gt;&#x3D; Greater than or equal, &#x3D;@ contains, !@ Does not contains, &#x3D;^ Starts with and &#x3D;$ Ends with. Dates are in ISO 8601 timestamp format and available for operators &#x3D;&#x3D;, !&#x3D;, &lt;&#x3D; and &gt;&#x3D;.
+     * @param {'rank'} [groupBy] Also return the sums for each rank, in &#x60;ranks&#x60;.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof ProjectsApi
      */
-    public sumProjectNodePoolResources(nodepoolId: string, filterBy?: Array<string>, options?: AxiosRequestConfig) {
-        return ProjectsApiFp(this.configuration).sumProjectNodePoolResources(nodepoolId, filterBy, options).then((request) => request(this.axios, this.basePath));
+    public sumProjectNodePoolResources(nodepoolId: string, filterBy?: Array<string>, groupBy?: 'rank', options?: AxiosRequestConfig) {
+        return ProjectsApiFp(this.configuration).sumProjectNodePoolResources(nodepoolId, filterBy, groupBy, options).then((request) => request(this.axios, this.basePath));
     }
 
     /**
