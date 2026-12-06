@@ -37,13 +37,16 @@ Each NVIDIA Run:ai release is tested and validated against a single minor versio
 | Component    | Deployed On                | Supported Version |
 | ------------ | --------------------------- | ----------------- |
 | Keycloak     | NVIDIA Run:ai control plane | 26.6              |
-| PostgreSQL   | NVIDIA Run:ai control plane | 16                |
+| PostgreSQL (built-in)  | NVIDIA Run:ai control plane | 16                |
+| PostgreSQL (external)  | Customer-managed            | 16, 17\*, 18\*    |
 | Traefik      | NVIDIA Run:ai control plane | 3.7               |
 | NATS         | NVIDIA Run:ai control plane | 2.11.8            |
 | Thanos       | NVIDIA Run:ai control plane | 0.38.0            |
 | Valkey       | NVIDIA Run:ai cluster       | 9.0.4             |
 | oauth2-proxy | NVIDIA Run:ai cluster       | 7.15.4            |
 | git-sync     | NVIDIA Run:ai cluster       | 4.7.0             |
+
+\* New NVIDIA Run:ai installations only. Upgrading an existing installation to this version is not supported.
 
 ## Supported NVIDIA GPUs
 
@@ -97,3 +100,12 @@ The following Kubernetes distributions are **partner-compatible**. They are test
 | [Spectro Cloud](https://docs.palette-ai.com/docs/reference/featured-profile-bundles/runai/)    | 2.24              | 1.34                    |
 | [vCluster](https://www.vcluster.com/docs/platform/integrations/certified-stacks/runai)         | 2.24              | 1.34                    |
 | VMware vSphere Kubernetes Service (VKS)                                                        | 2.22<br>2.24      | 1.33<br>1.35            |
+
+## Supported Browsers
+
+NVIDIA Run:ai supports the web UI on Google Chrome only. All Chrome versions are supported. Other browsers, such as Firefox and Microsoft Edge, are not supported, and issues that occur only in those browsers are not addressed.
+
+| Browser       | Support status |
+| ------------- | -------------- |
+| Google Chrome | Supported (all versions) |
+| Other browsers | Not supported |

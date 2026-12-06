@@ -2693,7 +2693,8 @@
           "workload-integration-metrics",
           "nodepools-minimal",
           "clusters-minimal",
-          "users-minimal"
+          "users-minimal",
+          "workflows"
         ]
       },
       "PermissionAction": {
@@ -3267,6 +3268,12 @@
                     "example": "admin"
                   }
                 }
+              },
+              "clusterRoleOptional": {
+                "type": "boolean",
+                "default": false,
+                "description": "Indicates if the access rule's role or its predefined role is marked as having no cluster permissions, or the role is a custom role with no predefined role for cluster permissions.",
+                "example": false
               },
               "isDeleting": {
                 "type": "boolean",

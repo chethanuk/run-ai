@@ -29,6 +29,7 @@ type SupersetRules struct {
 	// Defines the pod specification for the workers. Required only if the number of workers is greater than 0.
 	Worker                                 NullableDistributedInferenceLeaderWorkerRulesV2                  `json:"worker,omitempty"`
 	Category                               NullableStringRules                                              `json:"category,omitempty"`
+	LoadAwareRouting                       NullableBooleanRules                                             `json:"loadAwareRouting,omitempty"`
 	NodePools                              NullableArrayRules                                               `json:"nodePools,omitempty"`
 	Preemptibility                         NullablePreemptibilityRules                                      `json:"preemptibility,omitempty"`
 	PriorityClass                          NullableStringRules                                              `json:"priorityClass,omitempty"`
@@ -37,6 +38,7 @@ type SupersetRules struct {
 	StartupPolicy                          NullableDistributedInferenceStartupPolicyFieldRulesStartupPolicy `json:"startupPolicy,omitempty"`
 	Workers                                NullableIntegerRules                                             `json:"workers,omitempty"`
 	Replicas                               NullableIntegerRules                                             `json:"replicas,omitempty"`
+	Accelerator                            NullableArbitraryRules                                           `json:"accelerator,omitempty"`
 	Annotations                            NullableInstancesRules                                           `json:"annotations,omitempty"`
 	Args                                   NullableStringRules                                              `json:"args,omitempty"`
 	AutoDeletionTimeAfterCompletionSeconds NullableIntegerRules                                             `json:"autoDeletionTimeAfterCompletionSeconds,omitempty"`
@@ -49,6 +51,7 @@ type SupersetRules struct {
 	DistributedFramework                   NullableDistributedFrameworkRules                                `json:"distributedFramework,omitempty"`
 	EnvironmentVariables                   NullableInstancesRules                                           `json:"environmentVariables,omitempty"`
 	ExposedUrls                            NullableExposedUrlsRules                                         `json:"exposedUrls,omitempty"`
+	GpuType                                NullableStringRules                                              `json:"gpuType,omitempty"`
 	Image                                  NullableStringRules                                              `json:"image,omitempty"`
 	ImagePullPolicy                        NullableImagePullPolicyRules                                     `json:"imagePullPolicy,omitempty"`
 	ImagePullSecrets                       NullableImagePullSecretsRules                                    `json:"imagePullSecrets,omitempty"`
@@ -306,6 +309,49 @@ func (o *SupersetRules) SetCategoryNil() {
 // UnsetCategory ensures that no value is present for Category, not even an explicit nil
 func (o *SupersetRules) UnsetCategory() {
 	o.Category.Unset()
+}
+
+// GetLoadAwareRouting returns the LoadAwareRouting field value if set, zero value otherwise (both if not set or set to explicit null).
+func (o *SupersetRules) GetLoadAwareRouting() BooleanRules {
+	if o == nil || IsNil(o.LoadAwareRouting.Get()) {
+		var ret BooleanRules
+		return ret
+	}
+	return *o.LoadAwareRouting.Get()
+}
+
+// GetLoadAwareRoutingOk returns a tuple with the LoadAwareRouting field value if set, nil otherwise
+// and a boolean to check if the value has been set.
+// NOTE: If the value is an explicit nil, `nil, true` will be returned
+func (o *SupersetRules) GetLoadAwareRoutingOk() (*BooleanRules, bool) {
+	if o == nil {
+		return nil, false
+	}
+	return o.LoadAwareRouting.Get(), o.LoadAwareRouting.IsSet()
+}
+
+// HasLoadAwareRouting returns a boolean if a field has been set.
+func (o *SupersetRules) HasLoadAwareRouting() bool {
+	if o != nil && o.LoadAwareRouting.IsSet() {
+		return true
+	}
+
+	return false
+}
+
+// SetLoadAwareRouting gets a reference to the given NullableBooleanRules and assigns it to the LoadAwareRouting field.
+func (o *SupersetRules) SetLoadAwareRouting(v BooleanRules) {
+	o.LoadAwareRouting.Set(&v)
+}
+
+// SetLoadAwareRoutingNil sets the value for LoadAwareRouting to be an explicit nil
+func (o *SupersetRules) SetLoadAwareRoutingNil() {
+	o.LoadAwareRouting.Set(nil)
+}
+
+// UnsetLoadAwareRouting ensures that no value is present for LoadAwareRouting, not even an explicit nil
+func (o *SupersetRules) UnsetLoadAwareRouting() {
+	o.LoadAwareRouting.Unset()
 }
 
 // GetNodePools returns the NodePools field value if set, zero value otherwise (both if not set or set to explicit null).
@@ -650,6 +696,49 @@ func (o *SupersetRules) SetReplicasNil() {
 // UnsetReplicas ensures that no value is present for Replicas, not even an explicit nil
 func (o *SupersetRules) UnsetReplicas() {
 	o.Replicas.Unset()
+}
+
+// GetAccelerator returns the Accelerator field value if set, zero value otherwise (both if not set or set to explicit null).
+func (o *SupersetRules) GetAccelerator() ArbitraryRules {
+	if o == nil || IsNil(o.Accelerator.Get()) {
+		var ret ArbitraryRules
+		return ret
+	}
+	return *o.Accelerator.Get()
+}
+
+// GetAcceleratorOk returns a tuple with the Accelerator field value if set, nil otherwise
+// and a boolean to check if the value has been set.
+// NOTE: If the value is an explicit nil, `nil, true` will be returned
+func (o *SupersetRules) GetAcceleratorOk() (*ArbitraryRules, bool) {
+	if o == nil {
+		return nil, false
+	}
+	return o.Accelerator.Get(), o.Accelerator.IsSet()
+}
+
+// HasAccelerator returns a boolean if a field has been set.
+func (o *SupersetRules) HasAccelerator() bool {
+	if o != nil && o.Accelerator.IsSet() {
+		return true
+	}
+
+	return false
+}
+
+// SetAccelerator gets a reference to the given NullableArbitraryRules and assigns it to the Accelerator field.
+func (o *SupersetRules) SetAccelerator(v ArbitraryRules) {
+	o.Accelerator.Set(&v)
+}
+
+// SetAcceleratorNil sets the value for Accelerator to be an explicit nil
+func (o *SupersetRules) SetAcceleratorNil() {
+	o.Accelerator.Set(nil)
+}
+
+// UnsetAccelerator ensures that no value is present for Accelerator, not even an explicit nil
+func (o *SupersetRules) UnsetAccelerator() {
+	o.Accelerator.Unset()
 }
 
 // GetAnnotations returns the Annotations field value if set, zero value otherwise (both if not set or set to explicit null).
@@ -1166,6 +1255,49 @@ func (o *SupersetRules) SetExposedUrlsNil() {
 // UnsetExposedUrls ensures that no value is present for ExposedUrls, not even an explicit nil
 func (o *SupersetRules) UnsetExposedUrls() {
 	o.ExposedUrls.Unset()
+}
+
+// GetGpuType returns the GpuType field value if set, zero value otherwise (both if not set or set to explicit null).
+func (o *SupersetRules) GetGpuType() StringRules {
+	if o == nil || IsNil(o.GpuType.Get()) {
+		var ret StringRules
+		return ret
+	}
+	return *o.GpuType.Get()
+}
+
+// GetGpuTypeOk returns a tuple with the GpuType field value if set, nil otherwise
+// and a boolean to check if the value has been set.
+// NOTE: If the value is an explicit nil, `nil, true` will be returned
+func (o *SupersetRules) GetGpuTypeOk() (*StringRules, bool) {
+	if o == nil {
+		return nil, false
+	}
+	return o.GpuType.Get(), o.GpuType.IsSet()
+}
+
+// HasGpuType returns a boolean if a field has been set.
+func (o *SupersetRules) HasGpuType() bool {
+	if o != nil && o.GpuType.IsSet() {
+		return true
+	}
+
+	return false
+}
+
+// SetGpuType gets a reference to the given NullableStringRules and assigns it to the GpuType field.
+func (o *SupersetRules) SetGpuType(v StringRules) {
+	o.GpuType.Set(&v)
+}
+
+// SetGpuTypeNil sets the value for GpuType to be an explicit nil
+func (o *SupersetRules) SetGpuTypeNil() {
+	o.GpuType.Set(nil)
+}
+
+// UnsetGpuType ensures that no value is present for GpuType, not even an explicit nil
+func (o *SupersetRules) UnsetGpuType() {
+	o.GpuType.Unset()
 }
 
 // GetImage returns the Image field value if set, zero value otherwise (both if not set or set to explicit null).
@@ -2268,6 +2400,9 @@ func (o SupersetRules) ToMap() (map[string]interface{}, error) {
 	if o.Category.IsSet() {
 		toSerialize["category"] = o.Category.Get()
 	}
+	if o.LoadAwareRouting.IsSet() {
+		toSerialize["loadAwareRouting"] = o.LoadAwareRouting.Get()
+	}
 	if o.NodePools.IsSet() {
 		toSerialize["nodePools"] = o.NodePools.Get()
 	}
@@ -2291,6 +2426,9 @@ func (o SupersetRules) ToMap() (map[string]interface{}, error) {
 	}
 	if o.Replicas.IsSet() {
 		toSerialize["replicas"] = o.Replicas.Get()
+	}
+	if o.Accelerator.IsSet() {
+		toSerialize["accelerator"] = o.Accelerator.Get()
 	}
 	if o.Annotations.IsSet() {
 		toSerialize["annotations"] = o.Annotations.Get()
@@ -2327,6 +2465,9 @@ func (o SupersetRules) ToMap() (map[string]interface{}, error) {
 	}
 	if o.ExposedUrls.IsSet() {
 		toSerialize["exposedUrls"] = o.ExposedUrls.Get()
+	}
+	if o.GpuType.IsSet() {
+		toSerialize["gpuType"] = o.GpuType.Get()
 	}
 	if o.Image.IsSet() {
 		toSerialize["image"] = o.Image.Get()

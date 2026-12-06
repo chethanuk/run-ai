@@ -20,6 +20,8 @@ import (
 	"github.com/rs/zerolog/log"
 
 	"github.com/dsx-ai-factory/run-ai/runai-cluster/cluster/common/dra"
+	"github.com/dsx-ai-factory/run-ai/runai-cluster/cluster/common/endpoints"
+	dromosv1alpha1 "github.com/dsx-ai-factory/run-ai/runai-cluster/cluster/dromos/api/v1alpha1"
 	"github.com/dsx-ai-factory/run-ai/runai-cluster/cluster/external-workload-integrator/pkg/cachedclient"
 	"github.com/dsx-ai-factory/run-ai/runai-cluster/cluster/external-workload-integrator/pkg/config"
 	"github.com/dsx-ai-factory/run-ai/runai-cluster/cluster/external-workload-integrator/pkg/constants"
@@ -853,6 +855,35 @@ var _ = Describe("TestExternalWorkloadIntegrator", Ordered, func() {
 				expectedEW, deployment1, "Deployment update - 3", &testCreatedObjects)
 		})
 
+		It("updates the workload failure message when only the revision changes", func() {
+			runner := &dromosv1alpha1.WorkloadRunner{ObjectMeta: metav1.ObjectMeta{
+				Name: "revision-diagnostics-runner", Namespace: TestNamespace, UID: "revision-runner-uid",
+			}}
+			createObject(ctx, runner, watchClient, &testCreatedObjects)
+			service := TestKnativeServiceInference.DeepCopy()
+			revision := testKnativeChildRevision.DeepCopy()
+			service.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(runner,
+				dromosv1alpha1.GroupVersion.WithKind(dromosv1alpha1.WorkloadRunnerKind))}
+			service.Status.LatestCreatedRevisionName = revision.Name
+			service.Status.Conditions[0].Status = corev1.ConditionFalse
+			service.Status.Conditions[0].Message = "Revision failed to become ready"
+			createObject(ctx, service, watchClient, &testCreatedObjects)
+			createObject(ctx, testKnativeChildConfiguration.DeepCopy(), watchClient, &testCreatedObjects)
+			createObject(ctx, revision, watchClient, &testCreatedObjects)
+			ew := eventuallyFindAndValidateExternalWorkload(fakeCachedClient, nil, service,
+				"inference revision diagnostics", &testCreatedObjects)
+
+			revision.Status.MarkContainerHealthyFalse("ExitCode0", "container stopped")
+			Expect(watchClient.Update(ctx, revision)).To(Succeed())
+
+			Eventually(func(g Gomega) {
+				current := &v1alpha1.ExternalWorkload{}
+				g.Expect(watchClient.Get(ctx, client.ObjectKeyFromObject(ew), current)).To(Succeed())
+				g.Expect(current.Status.ObservedStatus.Phase).To(Equal(v1alpha1.ExWFailedPhase))
+				g.Expect(current.Status.ObservedStatus.Message).To(Equal("ExitCode0: container stopped"))
+			}, timeout, interval).Should(Succeed())
+		})
+
 		It("Knative status update", func() {
 			knative1 := TestKnativeService.DeepCopy()
 			expectedEW := TestKnativeServiceExpectedEw.DeepCopy()
@@ -1013,6 +1044,43 @@ var _ = Describe("TestExternalWorkloadIntegrator", Ordered, func() {
 
 			eventuallyExpectPodLabeledWithTopOwnerWorkloadId(childPodWithRunaiWorkloadOwner,
 				backendWorkspaceId, string(runaiWorkloadOwner.GetUID()), fakeCachedClient)
+		})
+	})
+
+	Describe("Test InferenceEndpoint label: no externalworkload created for the objects it creates", func() {
+		newDeployment := func(name string, uid types.UID, ownerRefs []metav1.OwnerReference, labels map[string]string) *appsv1.Deployment {
+			deployment := TestDeployment.DeepCopy()
+			deployment.Name = name
+			deployment.UID = uid
+			deployment.OwnerReferences = ownerRefs
+			deployment.Labels = labels
+			return deployment
+		}
+
+		It("Deployment labeled by the InferenceEndpoint controller", func() {
+			// the owner is never created: the label alone must drop the Deployment
+			endpointOwnerRef := metav1.OwnerReference{
+				APIVersion:         "inference.platform.run.ai/v1alpha1",
+				Kind:               "InferenceEndpoint",
+				Name:               "inference-owner",
+				UID:                "inference-endpoint-uid",
+				Controller:         ptr.To(true),
+				BlockOwnerDeletion: ptr.To(true),
+			}
+			ownedDeployment := newDeployment("inference-owner-epp", "inference-epp-uid",
+				[]metav1.OwnerReference{endpointOwnerRef}, map[string]string{endpoints.InferenceEndpointLabel: "inference-owner"})
+			createObject(ctx, ownedDeployment, watchClient, &testCreatedObjects)
+
+			// a Deployment without the InferenceEndpoint label is still a native workload
+			plainDeployment := newDeployment("plain-deployment", "plain-deployment-uid", nil, nil)
+			createObject(ctx, plainDeployment, watchClient, &testCreatedObjects)
+
+			Eventually(func(g Gomega) {
+				validateExternalWorkloadExistence(g, true, fakeCachedClient, plainDeployment.GetUID(),
+					plainDeployment.GetNamespace(), "Deployment")
+			}, timeout, interval).Should(Succeed())
+			consistentlyValidateExternalWorkloadDoesNotExist(fakeCachedClient, ownedDeployment.GetUID(),
+				ownedDeployment.GetNamespace(), "Deployment")
 		})
 	})
 
