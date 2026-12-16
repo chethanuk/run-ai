@@ -12,9 +12,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 
+	authorization_client "github.com/dsx-ai-factory/run-ai/control-plane/authorization/pkg/client"
 	authorization_api "github.com/dsx-ai-factory/run-ai/control-plane/authorization/pkg/client/generated"
 	authorization_utils "github.com/dsx-ai-factory/run-ai/control-plane/authorization/pkg/client/helpers"
+	auth_mocks "github.com/dsx-ai-factory/run-ai/control-plane/authorization/pkg/client/mocks"
 	clustersOpenapi "github.com/dsx-ai-factory/run-ai/control-plane/cluster-service/pkg/client/generated"
 	"github.com/dsx-ai-factory/run-ai/control-plane/cluster-service/pkg/client/mocks"
 	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/generated/pkg/api"
@@ -34,7 +37,7 @@ import (
 //	d1 cluster1: default gpu 8 cpu 10 mem 1 GB,   np2 gpu 4 cpu 5   mem 500 Mib  -> gpu 12, cpu 15, mem 1524.288 MB
 //	d2 cluster1: default gpu 2 cpu -  mem 100 MB, np2 gpu 1 cpu -   mem 100 MB   -> gpu 3,  cpu NULL (unset), mem 200 MB
 //	d3 cluster2: default gpu -1 cpu -1 mem 1 GB,  np2 gpu 2 cpu 1   mem 1 GB     -> gpu unlimited, cpu unlimited, mem 2000 MB
-//	d4 cluster1: no resources, no projects
+//	d4 cluster1: no resources, no projects. Without resources rows it has no quota and adds nothing to totals.
 //	tenant B dB on cluster1 (same cluster id): gpu 100+100, child pB
 //
 // Quota totals follow department_status_view: any NULL row -> NULL (""), else any -1 row -> -1, else the sum.
@@ -243,7 +246,7 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			expectTelemetry(ctxA, telemetryType, q, expected)
 		},
 		Entry("GPU, no filters: unlimited d3 wins", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{}, map[string]string{"": "-1"}),
-		Entry("GPU, cluster1: finite sum of d1 and d2", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "15.00"}),
+		Entry("GPU, cluster1: finite sum of d1 and d2, resource-less d4 adds nothing", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "15.00"}),
 		Entry("GPU, cluster2: finite and unlimited rows give unlimited", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster2"}, map[string]string{"": "-1"}),
 		Entry("GPU, grouped by cluster", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{groupBy: []string{"CLUSTER_ID"}},
 			map[string]string{"cluster1": "15.00", "cluster2": "-1"}),
@@ -262,7 +265,12 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		Entry("memory, d2: MB unchanged", api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{departmentId: "d2"}, map[string]string{"": "200.000"}),
 		Entry("memory, grouped by cluster", api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{groupBy: []string{"CLUSTER_ID"}},
 			map[string]string{"cluster1": "1724.288", "cluster2": "2000.000"}),
-		Entry("department without resources", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d4"}, map[string]string{"": ""}),
+		Entry("department without resources has no quota", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d4"}, map[string]string{"": ""}),
+		Entry("department without resources has no cluster group", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA,
+			query{departmentId: "d4", groupBy: []string{"CLUSTER_ID"}}, map[string]string{}),
+		Entry("GPU, cluster1 as uppercase UUID", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: strings.ToUpper(ids["cluster1"])}, map[string]string{"": "15.00"}),
+		// uuid.Parse accepts the urn form; Postgres does not, so the canonical form must be bound.
+		Entry("GPU, cluster1 as urn:uuid", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "urn:uuid:" + ids["cluster1"]}, map[string]string{"": "15.00"}),
 		Entry("unknown node pool", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{nodepoolName: "missing"}, map[string]string{"": ""}),
 		Entry("unknown cluster, grouped", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: uuid.New().String(), groupBy: []string{"CLUSTER_ID"}}, map[string]string{}),
 	)
@@ -361,6 +369,9 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		Entry("non-numeric departmentId", "telemetryType=GPU_QUOTA&departmentId=abc", http.StatusBadRequest),
 		Entry("departmentId overflowing bigint", "telemetryType=GPU_QUOTA&departmentId=9223372036854775808", http.StatusBadRequest),
 		Entry("clusterId that is not a UUID", "telemetryType=GPU_QUOTA&clusterId=not-a-uuid", http.StatusBadRequest),
+		Entry("clusterId with an extra digit", "telemetryType=GPU_QUOTA&clusterId="+uuid.New().String()+"0", http.StatusBadRequest),
+		Entry("uppercase clusterId", "telemetryType=GPU_QUOTA&clusterId="+strings.ToUpper(uuid.New().String()), http.StatusOK),
+		Entry("urn:uuid clusterId", "telemetryType=GPU_QUOTA&clusterId=urn:uuid:"+uuid.New().String(), http.StatusOK),
 		// The shared error loader maps any error text containing "record not found" to 404; user input must not reach it.
 		Entry("telemetryType echoing a not-found phrase", "telemetryType=record%20not%20found", http.StatusBadRequest),
 		Entry("groupBy echoing a not-found phrase", "telemetryType=GPU_QUOTA&groupBy=record%20not%20found", http.StatusBadRequest),
@@ -385,6 +396,39 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			Expect(value.Groups).To(HaveLen(1))
 			Expect(value.Groups[0].Key).To(Equal("CLUSTER_ID"))
 		}
+	})
+
+	It("serves grouped values through the registered route and its authorization middleware", func() {
+		authMock := &auth_mocks.IAuthorizationClient{}
+		authMock.On("AuthorizeMiddleware", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+			func(next http.Handler, resourceType, action string, hasResourceId bool, resourceIdParam string) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if resourceType != "department" || action != "read" || hasResourceId {
+						http.Error(w, "unexpected authorization", http.StatusForbidden)
+						return
+					}
+					next.ServeHTTP(w, r)
+				}
+			})
+		authorization_client.SetMockAuthorizationClient(authMock)
+		DeferCleanup(SetAuthMock)
+		route := api.NewDepartmentsAPIController(departmentApiService).Routes()["GetDepartmentsTelemetry"]
+		Expect(route.Method).To(Equal(http.MethodGet))
+		Expect(route.Pattern).To(Equal("/api/v1/org-unit/departments/telemetry"))
+
+		request := httptest.NewRequest(http.MethodGet, route.Pattern+"?telemetryType=GPU_QUOTA&groupBy=CLUSTER_ID", nil).WithContext(ctxA)
+		recorder := httptest.NewRecorder()
+		route.HandlerFunc(recorder, request)
+		Expect(recorder.Code).To(Equal(http.StatusOK), recorder.Body.String())
+		var telemetry api.TelemetryResponse
+		Expect(json.Unmarshal(recorder.Body.Bytes(), &telemetry)).To(Succeed())
+		values := map[string]string{}
+		for _, value := range telemetry.Values {
+			Expect(value.Groups).To(HaveLen(1))
+			values[value.Groups[0].Value] = value.Value
+		}
+		Expect(values).To(Equal(map[string]string{ids["cluster1"]: "15.00", ids["cluster2"]: "-1"}))
+		authMock.AssertCalled(GinkgoT(), "AuthorizeMiddleware", mock.Anything, "department", "read", false, "")
 	})
 
 	// The specs below change fixture rows directly and restore them with DeferCleanup, so they are order-independent.
@@ -419,6 +463,12 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 
 	It("adds a new project's allocation and drops it after API deletion", func() {
 		createProject(ctxA, "p1c", "d1", "cluster1", 3)
+		// Fallback if an assertion fails before the explicit delete; deleteProject drops the key, disabling it.
+		DeferCleanup(func() {
+			if _, ok := ids["p1c"]; ok {
+				deleteProject(ctxA, "p1c")
+			}
+		})
 		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "21.000"})
 		deleteProject(ctxA, "p1c")
 		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12.000"})

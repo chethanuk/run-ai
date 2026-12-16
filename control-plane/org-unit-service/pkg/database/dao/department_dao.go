@@ -1038,6 +1038,8 @@ func GetDepartmentResourcesTelemetry(
 				END), 3)`
 		}
 		// The inner query is aliased d so the group columns (d.cluster_id) resolve in both levels.
+		// Inner join on purpose: a department without resources rows has no quota and contributes nothing to totals.
+		// The view's LEFT JOIN would give it a NULL total, and NULL precedence would then blank the whole cluster total.
 		rawSQL = fmt.Sprintf(`SELECT %[1]s as data%[2]s FROM (
 			SELECT d.id, d.cluster_id, %[3]s AS total FROM department d
 			JOIN resources r ON r.org_unit_data_id = d.org_unit_data_id AND r.deleted_at IS NULL
