@@ -12,8 +12,10 @@ import (
 	"reflect"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/cache/v2"
 	"k8s.io/utils/ptr"
@@ -625,12 +627,20 @@ func (s *DepartmentApiService) GetDepartmentsTelemetry(
 		}
 	}
 	if clusterId != "" {
+		// Validate first: uuid.Parse strips any 38-byte wrapper without checking that it is braces.
+		if err := uuid.Validate(clusterId); err != nil {
+			return telemetryBadRequest(err, fmt.Sprintf("clusterId %v invalid", clusterId)), nil
+		}
 		parsed, err := uuid.Parse(clusterId)
 		if err != nil {
 			return telemetryBadRequest(err, fmt.Sprintf("clusterId %v invalid", clusterId)), nil
 		}
 		// uuid.Parse accepts forms Postgres rejects (urn:uuid:...), so bind the canonical form.
 		clusterId = parsed.String()
+	}
+	// Postgres TEXT rejects NUL and invalid UTF-8 with an error that would surface as a 500.
+	if !utf8.ValidString(nodepoolName) || strings.ContainsRune(nodepoolName, 0) {
+		return telemetryBadRequest(fmt.Errorf("nodepoolName must be valid UTF-8 without NUL"), "nodepoolName invalid"), nil
 	}
 
 	tenantId, err := services.ParseTenantId(ctx)
@@ -639,9 +649,11 @@ func (s *DepartmentApiService) GetDepartmentsTelemetry(
 		return errResponse, nil
 	}
 
+	// Departments are organizational resources: authorization always supplies scopes for them (nil only for
+	// global resources), and the DAO reads nil as "no restriction", so a missing result must fail closed.
 	permittedScopes, err := auth_client.ParsePermittedScopes(ctx)
-	if err != nil {
-		permittedScopes = nil
+	if err != nil || permittedScopes == nil {
+		return services.HandleApiError(api.Error{Code: http.StatusServiceUnavailable, Message: "permitted scopes missing from request context"}), nil
 	}
 
 	timestamp := time.Now()

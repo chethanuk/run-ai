@@ -50,6 +50,11 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 	const tenantA, tenantB = "75541", "75542"
 	ctxA := SetContext(tenantA, TestUser)
 	ctxB := SetContext(tenantB, TestUser)
+	// Telemetry reads carry the authorization result the middleware installs; fixture writes do not need one.
+	tenantScope := func(ctx context.Context, tenantId string) context.Context {
+		return context.WithValue(ctx, authorization_utils.PermittedScopesKey, &authorization_api.PermittedScopes{Tenants: []string{tenantId}})
+	}
+	readA := tenantScope(ctxA, tenantA)
 
 	// ids maps fixture keys used in table entries ("d1", "cluster1", ...) to real ids created in BeforeAll.
 	ids := map[string]string{"cluster1": uuid.New().String(), "cluster2": uuid.New().String(), "cluster3": uuid.New().String()}
@@ -243,7 +248,7 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 
 	DescribeTable("quota follows the department total arithmetic",
 		func(telemetryType api.OrgUnitTelemetryType, q query, expected map[string]string) {
-			expectTelemetry(ctxA, telemetryType, q, expected)
+			expectTelemetry(readA, telemetryType, q, expected)
 		},
 		Entry("GPU, no filters: unlimited d3 wins", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{}, map[string]string{"": "-1"}),
 		Entry("GPU, cluster1: finite sum of d1 and d2, resource-less d4 adds nothing", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "15.00"}),
@@ -277,7 +282,7 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 
 	DescribeTable("allocation sums the department's live child projects",
 		func(telemetryType api.OrgUnitTelemetryType, q query, expected map[string]string) {
-			expectTelemetry(ctxA, telemetryType, q, expected)
+			expectTelemetry(readA, telemetryType, q, expected)
 		},
 		Entry("GPU, d1", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12.000"}),
 		Entry("CPU, d1", api.ORGUNITTELEMETRYTYPE_CPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12000.000"}),
@@ -301,16 +306,16 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 	DescribeTable("allocation matches projects telemetry for the same filters",
 		func(telemetryType api.OrgUnitTelemetryType) {
 			for _, q := range []query{{}, {clusterId: "cluster1"}, {departmentId: "d1"}} {
-				Expect(departmentTelemetry(ctxA, telemetryType, q)).To(Equal(map[string]string{
+				Expect(departmentTelemetry(readA, telemetryType, q)).To(Equal(map[string]string{
 					"": projectTelemetry(telemetryType, q.clusterId, "", q.departmentId),
 				}), "filters %+v", q)
 			}
-			Expect(departmentTelemetry(ctxA, telemetryType, query{nodepoolName: defaultNodePoolName})).To(Equal(map[string]string{
+			Expect(departmentTelemetry(readA, telemetryType, query{nodepoolName: defaultNodePoolName})).To(Equal(map[string]string{
 				"": projectTelemetry(telemetryType, "", fmt.Sprint(defaultNodePoolId), ""),
 			}))
 
 			sum := func(q query) float64 {
-				value, err := strconv.ParseFloat(departmentTelemetry(ctxA, telemetryType, q)[""], 64)
+				value, err := strconv.ParseFloat(departmentTelemetry(readA, telemetryType, q)[""], 64)
 				Expect(err).NotTo(HaveOccurred())
 				return value
 			}
@@ -327,14 +332,12 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 
 	DescribeTable("a caller only sees departments visible to them",
 		func(ctxKey string, scopes *authorization_api.PermittedScopes, gpuQuota, cpuQuota, gpuAllocation string) {
-			ctx := map[string]context.Context{"A": ctxA, "B": ctxB}[ctxKey]
-			ctx = scopedCtx(ctx, scopes)
+			ctx := scopedCtx(map[string]context.Context{"A": ctxA, "B": ctxB}[ctxKey], scopes)
 			expectTelemetry(ctx, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{}, map[string]string{"": gpuQuota})
 			expectTelemetry(ctx, api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{}, map[string]string{"": cpuQuota})
 			expectTelemetry(ctx, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{}, map[string]string{"": gpuAllocation})
 		},
-		Entry("no scopes: tenant A only", "A", nil, "-1", "", "26.000"),
-		Entry("tenant scope: same as no scopes", "A", &authorization_api.PermittedScopes{Tenants: []string{tenantA}}, "-1", "", "26.000"),
+		Entry("tenant scope: the whole tenant", "A", &authorization_api.PermittedScopes{Tenants: []string{tenantA}}, "-1", "", "26.000"),
 		Entry("department scope", "A", &authorization_api.PermittedScopes{Departments: []string{"d1"}}, "12.00", "15.000", "12.000"),
 		Entry("cluster scope", "A", &authorization_api.PermittedScopes{Clusters: []string{"cluster2"}}, "-1", "-1", "11.000"),
 		Entry("disjoint department and cluster scopes: union", "A",
@@ -344,12 +347,25 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		Entry("project-only scope sees no department", "A", &authorization_api.PermittedScopes{Projects: []string{"p1a"}}, "", "", ""),
 		Entry("empty scopes", "A", &authorization_api.PermittedScopes{}, "", "", ""),
 		Entry("system-only scope does not widen to the tenant", "A", &authorization_api.PermittedScopes{System: ptr.To(true)}, "", "", ""),
-		Entry("tenant B sees only its own department", "B", nil, "200.00", "200.000", "103.000"),
+		Entry("tenant B sees only its own department", "B", &authorization_api.PermittedScopes{Tenants: []string{tenantB}}, "200.00", "200.000", "103.000"),
+	)
+
+	// Departments are organizational resources, so authorization always supplies scopes; their absence is a fault, not a tenant-wide grant.
+	DescribeTable("fails closed without an authorization result",
+		func(ctx context.Context) {
+			response, err := departmentApiService.GetDepartmentsTelemetry(ctx, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, "", "", "", nil)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(response.Code).To(Equal(http.StatusServiceUnavailable), "%+v", response.Body)
+			Expect(response.Body).To(BeAssignableToTypeOf(api.Error{}))
+			Expect(response.Body.(api.Error).Code).To(BeEquivalentTo(http.StatusServiceUnavailable))
+		},
+		Entry("no scopes in the context", ctxA),
+		Entry("typed nil scopes", context.WithValue(ctxA, authorization_utils.PermittedScopesKey, (*authorization_api.PermittedScopes)(nil))),
 	)
 
 	DescribeTable("the HTTP endpoint validates its query",
 		func(rawQuery string, expectedStatus int) {
-			request := httptest.NewRequest(http.MethodGet, "/api/v1/org-unit/departments/telemetry?"+rawQuery, nil).WithContext(ctxA)
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/org-unit/departments/telemetry?"+rawQuery, nil).WithContext(readA)
 			recorder := httptest.NewRecorder()
 			api.NewDepartmentsAPIController(departmentApiService).GetDepartmentsTelemetry(recorder, request)
 			Expect(recorder.Code).To(Equal(expectedStatus), recorder.Body.String())
@@ -372,6 +388,12 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		Entry("clusterId with an extra digit", "telemetryType=GPU_QUOTA&clusterId="+uuid.New().String()+"0", http.StatusBadRequest),
 		Entry("uppercase clusterId", "telemetryType=GPU_QUOTA&clusterId="+strings.ToUpper(uuid.New().String()), http.StatusOK),
 		Entry("urn:uuid clusterId", "telemetryType=GPU_QUOTA&clusterId=urn:uuid:"+uuid.New().String(), http.StatusOK),
+		Entry("braced clusterId", "telemetryType=GPU_QUOTA&clusterId={"+uuid.New().String()+"}", http.StatusOK),
+		// uuid.Parse strips any 38-byte wrapper without checking it is braces.
+		Entry("clusterId wrapped in arbitrary characters", "telemetryType=GPU_QUOTA&clusterId=x"+uuid.New().String()+"y", http.StatusBadRequest),
+		// Postgres TEXT rejects NUL and invalid UTF-8 as a 500.
+		Entry("nodepoolName with NUL", "telemetryType=GPU_QUOTA&nodepoolName=a%00b", http.StatusBadRequest),
+		Entry("nodepoolName with invalid UTF-8", "telemetryType=GPU_QUOTA&nodepoolName=%FF", http.StatusBadRequest),
 		// The shared error loader maps any error text containing "record not found" to 404; user input must not reach it.
 		Entry("telemetryType echoing a not-found phrase", "telemetryType=record%20not%20found", http.StatusBadRequest),
 		Entry("groupBy echoing a not-found phrase", "telemetryType=GPU_QUOTA&groupBy=record%20not%20found", http.StatusBadRequest),
@@ -384,7 +406,7 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 	)
 
 	It("returns CLUSTER_ID groups over HTTP", func() {
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/org-unit/departments/telemetry?telemetryType=GPU_QUOTA&groupBy=CLUSTER_ID", nil).WithContext(ctxA)
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/org-unit/departments/telemetry?telemetryType=GPU_QUOTA&groupBy=CLUSTER_ID", nil).WithContext(readA)
 		recorder := httptest.NewRecorder()
 		api.NewDepartmentsAPIController(departmentApiService).GetDepartmentsTelemetry(recorder, request)
 		Expect(recorder.Code).To(Equal(http.StatusOK), recorder.Body.String())
@@ -398,38 +420,47 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		}
 	})
 
-	It("serves grouped values through the registered route and its authorization middleware", func() {
-		authMock := &auth_mocks.IAuthorizationClient{}
-		authMock.On("AuthorizeMiddleware", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
-			func(next http.Handler, resourceType, action string, hasResourceId bool, resourceIdParam string) http.HandlerFunc {
-				return func(w http.ResponseWriter, r *http.Request) {
+	// Through the real router: the mock middleware installs a d1-only scope, as authorization would for a d1 viewer.
+	DescribeTable("serves the registered route through its authorization middleware",
+		func(denied bool, expectedStatus int, cluster1Quota string) {
+			authMock := &auth_mocks.IAuthorizationClient{}
+			// Routes() wraps every department route; only department/read/false, which telemetry uses, gets the test behaviour.
+			authMock.On("AuthorizeMiddleware", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
+				func(next http.Handler, resourceType, action string, hasResourceId bool, _ string) http.HandlerFunc {
 					if resourceType != "department" || action != "read" || hasResourceId {
-						http.Error(w, "unexpected authorization", http.StatusForbidden)
-						return
+						return next.ServeHTTP
 					}
-					next.ServeHTTP(w, r)
-				}
-			})
-		authorization_client.SetMockAuthorizationClient(authMock)
-		DeferCleanup(SetAuthMock)
-		route := api.NewDepartmentsAPIController(departmentApiService).Routes()["GetDepartmentsTelemetry"]
-		Expect(route.Method).To(Equal(http.MethodGet))
-		Expect(route.Pattern).To(Equal("/api/v1/org-unit/departments/telemetry"))
+					return func(w http.ResponseWriter, r *http.Request) {
+						if denied {
+							http.Error(w, "forbidden", http.StatusForbidden)
+							return
+						}
+						scopes := &authorization_api.PermittedScopes{Departments: []string{ids["d1"]}}
+						next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authorization_utils.PermittedScopesKey, scopes)))
+					}
+				})
+			authorization_client.SetMockAuthorizationClient(authMock)
+			DeferCleanup(SetAuthMock)
 
-		request := httptest.NewRequest(http.MethodGet, route.Pattern+"?telemetryType=GPU_QUOTA&groupBy=CLUSTER_ID", nil).WithContext(ctxA)
-		recorder := httptest.NewRecorder()
-		route.HandlerFunc(recorder, request)
-		Expect(recorder.Code).To(Equal(http.StatusOK), recorder.Body.String())
-		var telemetry api.TelemetryResponse
-		Expect(json.Unmarshal(recorder.Body.Bytes(), &telemetry)).To(Succeed())
-		values := map[string]string{}
-		for _, value := range telemetry.Values {
-			Expect(value.Groups).To(HaveLen(1))
-			values[value.Groups[0].Value] = value.Value
-		}
-		Expect(values).To(Equal(map[string]string{ids["cluster1"]: "15.00", ids["cluster2"]: "-1"}))
-		authMock.AssertCalled(GinkgoT(), "AuthorizeMiddleware", mock.Anything, "department", "read", false, "")
-	})
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/org-unit/departments/telemetry?telemetryType=GPU_QUOTA&groupBy=CLUSTER_ID", nil).WithContext(ctxA)
+			recorder := httptest.NewRecorder()
+			api.NewRouter(api.NewDepartmentsAPIController(departmentApiService)).ServeHTTP(recorder, request)
+			Expect(recorder.Code).To(Equal(expectedStatus), recorder.Body.String())
+			if denied {
+				return
+			}
+			var telemetry api.TelemetryResponse
+			Expect(json.Unmarshal(recorder.Body.Bytes(), &telemetry)).To(Succeed())
+			values := map[string]string{}
+			for _, value := range telemetry.Values {
+				Expect(value.Groups).To(HaveLen(1))
+				values[value.Groups[0].Value] = value.Value
+			}
+			Expect(values).To(Equal(map[string]string{ids["cluster1"]: cluster1Quota}))
+		},
+		Entry("d1 scope sees only d1's cluster quota", false, http.StatusOK, "12.00"),
+		Entry("denied by authorization", true, http.StatusForbidden, ""),
+	)
 
 	// The specs below change fixture rows directly and restore them with DeferCleanup, so they are order-independent.
 	softDelete := func(table, key string) {
@@ -439,15 +470,15 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 
 	It("drops a deleted project's allocation and keeps the department quota", func() {
 		softDelete("project", "p1b")
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "5.000"})
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "12.00"})
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "5.000"})
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "12.00"})
 	})
 
 	It("drops a deleted department's quota and allocation", func() {
 		softDelete("department", "d2")
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "12.00"})
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "15.000"})
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{clusterId: "cluster1"}, map[string]string{"": "12.000"})
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "12.00"})
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "15.000"})
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{clusterId: "cluster1"}, map[string]string{"": "12.000"})
 	})
 
 	It("ignores deleted resources rows", func() {
@@ -457,21 +488,21 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			sqlExec(1, fmt.Sprintf(statement, "NOW()"), nodePool2Name, ids[key])
 			DeferCleanup(sqlExec, int64(1), fmt.Sprintf(statement, "NULL"), nodePool2Name, ids[key])
 		}
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "8.000"})
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "8.00"})
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "8.000"})
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "8.00"})
 	})
 
 	It("adds a new project's allocation and drops it after API deletion", func() {
-		createProject(ctxA, "p1c", "d1", "cluster1", 3)
-		// Fallback if an assertion fails before the explicit delete; deleteProject drops the key, disabling it.
+		// Registered first so a failure inside createProject after the insert still cleans up; deleteProject drops the key, disabling it.
 		DeferCleanup(func() {
 			if _, ok := ids["p1c"]; ok {
 				deleteProject(ctxA, "p1c")
 			}
 		})
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "21.000"})
+		createProject(ctxA, "p1c", "d1", "cluster1", 3)
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "21.000"})
 		deleteProject(ctxA, "p1c")
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12.000"})
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12.000"})
 	})
 
 	It("counts only children in the department's tenant and cluster", func() {
@@ -481,8 +512,8 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			sqlExec(1, "UPDATE project SET parent_id = ? WHERE id = ?", ids["d1"], ids[key])
 			DeferCleanup(sqlExec, int64(1), "UPDATE project SET parent_id = ? WHERE id = ?", ids[parentKey], ids[key])
 		}
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12.000"})
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{groupBy: []string{"CLUSTER_ID"}},
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12.000"})
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{groupBy: []string{"CLUSTER_ID"}},
 			map[string]string{"cluster1": "15.000"})
 	})
 
@@ -494,6 +525,6 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			DeferCleanup(deleteDepartment, ctxA, key)
 		}
 		// Each department is 1.048576 MB, rounded to 1.049; summing before rounding would give 2.097.
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{clusterId: "cluster3"}, map[string]string{"": "2.098"})
+		expectTelemetry(readA, api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{clusterId: "cluster3"}, map[string]string{"": "2.098"})
 	})
 })
