@@ -350,6 +350,16 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		Entry("tenant B sees only its own department", "B", &authorization_api.PermittedScopes{Tenants: []string{tenantB}}, "200.00", "200.000", "103.000"),
 	)
 
+	// expectJSONError checks the serialized error: JSON media type, an api.Error body whose code matches the status, and a message.
+	expectJSONError := func(recorder *httptest.ResponseRecorder, status int) {
+		Expect(recorder.Code).To(Equal(status), recorder.Body.String())
+		Expect(recorder.Header().Get("Content-Type")).To(HavePrefix("application/json"))
+		var apiError api.Error
+		Expect(json.Unmarshal(recorder.Body.Bytes(), &apiError)).To(Succeed(), recorder.Body.String())
+		Expect(apiError.Code).To(BeEquivalentTo(status))
+		Expect(apiError.Message).NotTo(BeEmpty())
+	}
+
 	// Departments are organizational resources, so authorization always supplies scopes; their absence is a fault, not a tenant-wide grant.
 	DescribeTable("fails closed without an authorization result",
 		func(ctx context.Context) {
@@ -368,10 +378,11 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			request := httptest.NewRequest(http.MethodGet, "/api/v1/org-unit/departments/telemetry?"+rawQuery, nil).WithContext(readA)
 			recorder := httptest.NewRecorder()
 			api.NewDepartmentsAPIController(departmentApiService).GetDepartmentsTelemetry(recorder, request)
-			Expect(recorder.Code).To(Equal(expectedStatus), recorder.Body.String())
 			if expectedStatus != http.StatusOK {
+				expectJSONError(recorder, expectedStatus)
 				return
 			}
+			Expect(recorder.Code).To(Equal(expectedStatus), recorder.Body.String())
 			var body map[string]any
 			Expect(json.Unmarshal(recorder.Body.Bytes(), &body)).To(Succeed())
 			Expect(body).To(HaveKey("type"))
@@ -420,9 +431,19 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		}
 	})
 
-	// Through the real router: the mock middleware installs a d1-only scope, as authorization would for a d1 viewer.
+	It("returns a JSON 500 when the database query fails", func() {
+		cancelled, cancel := context.WithCancel(readA)
+		cancel()
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/org-unit/departments/telemetry?telemetryType=GPU_QUOTA", nil).WithContext(cancelled)
+		recorder := httptest.NewRecorder()
+		api.NewDepartmentsAPIController(departmentApiService).GetDepartmentsTelemetry(recorder, request)
+		expectJSONError(recorder, http.StatusInternalServerError)
+	})
+
+	// Through the real router: the mock middleware installs a d1-only scope, as authorization would for a d1 viewer,
+	// denies, or passes the request on without an authorization result.
 	DescribeTable("serves the registered route through its authorization middleware",
-		func(denied bool, expectedStatus int, cluster1Quota string) {
+		func(middleware string, expectedStatus int, cluster1Quota string) {
 			authMock := &auth_mocks.IAuthorizationClient{}
 			// Routes() wraps every department route; only department/read/false, which telemetry uses, gets the test behaviour.
 			authMock.On("AuthorizeMiddleware", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(
@@ -431,8 +452,12 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 						return next.ServeHTTP
 					}
 					return func(w http.ResponseWriter, r *http.Request) {
-						if denied {
+						switch middleware {
+						case "deny":
 							http.Error(w, "forbidden", http.StatusForbidden)
+							return
+						case "no scopes":
+							next.ServeHTTP(w, r)
 							return
 						}
 						scopes := &authorization_api.PermittedScopes{Departments: []string{ids["d1"]}}
@@ -446,7 +471,11 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			recorder := httptest.NewRecorder()
 			api.NewRouter(api.NewDepartmentsAPIController(departmentApiService)).ServeHTTP(recorder, request)
 			Expect(recorder.Code).To(Equal(expectedStatus), recorder.Body.String())
-			if denied {
+			switch middleware {
+			case "deny": // the body comes from the mock middleware, not the service
+				return
+			case "no scopes":
+				expectJSONError(recorder, expectedStatus)
 				return
 			}
 			var telemetry api.TelemetryResponse
@@ -458,8 +487,9 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			}
 			Expect(values).To(Equal(map[string]string{ids["cluster1"]: cluster1Quota}))
 		},
-		Entry("d1 scope sees only d1's cluster quota", false, http.StatusOK, "12.00"),
-		Entry("denied by authorization", true, http.StatusForbidden, ""),
+		Entry("d1 scope sees only d1's cluster quota", "d1 scope", http.StatusOK, "12.00"),
+		Entry("denied by authorization", "deny", http.StatusForbidden, ""),
+		Entry("passed through without permitted scopes", "no scopes", http.StatusServiceUnavailable, ""),
 	)
 
 	// The specs below change fixture rows directly and restore them with DeferCleanup, so they are order-independent.
