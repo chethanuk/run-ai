@@ -975,9 +975,11 @@ func GetDepartmentsByClusters(ctx context.Context, tenantId string, clusterIds [
 }
 
 // GetDepartmentResourcesTelemetry sums department telemetry over the given filters.
-// Quota columns read the departments' own resources rows and follow department_status_view:
-// a NULL or negative (unlimited) quota in any matched row makes the total -1, and memory is converted to MB.
-// Allocation columns sum the resources rows of the departments' live child projects.
+// Quota columns read the departments' own resources rows. Each department total is computed the way
+// department_status_view computes it (migration 02240001_performance_refactor_views, resources_agg):
+// any NULL row makes it NULL, else any -1 row makes it -1, else the sum, with memory converted to MB and
+// rounded per department. The department totals are then combined with the same precedence.
+// Allocation columns sum the resources rows of the departments' live child projects in the same tenant and cluster.
 func GetDepartmentResourcesTelemetry(
 	ctx context.Context,
 	column string,
@@ -991,25 +993,7 @@ func GetDepartmentResourcesTelemetry(
 ) (*[]telemetry.TelemetryGroupValue, error) {
 	telemetryGroupValues := []telemetry.TelemetryGroupValue{}
 
-	dataPhrase := fmt.Sprintf("SUM(r.%s)", column)
-	from := "department d JOIN resources r ON r.org_unit_data_id = d.org_unit_data_id AND r.deleted_at IS NULL"
-	if isAllocation {
-		from = `department d
-			JOIN project p ON p.parent_id = d.id AND p.deleted_at IS NULL
-			JOIN resources r ON r.org_unit_data_id = p.org_unit_data_id AND r.deleted_at IS NULL`
-	} else {
-		if column == "memory_deserved" {
-			dataPhrase = `ROUND(SUM(r.memory_deserved *
-				CASE
-					WHEN r.memory_units IS NULL OR r.memory_units = 'Mib' THEN 1.048576
-					WHEN r.memory_units = 'GB' OR r.memory_units = 'Gb' THEN 1000.0
-					ELSE 1.0
-				END), 3)`
-		}
-		dataPhrase = fmt.Sprintf("CASE WHEN COUNT(*) FILTER (WHERE r.%[1]s IS NULL OR r.%[1]s < 0) > 0 THEN -1 ELSE %[2]s END", column, dataPhrase)
-	}
-
-	selectPhrase := dataPhrase + " as data"
+	selectPhrase := ""
 	var groupColumns []string
 	for i, groups := range groupBy {
 		selectPhrase = fmt.Sprintf("%s, %s as group%d_main_value", selectPhrase, groups[0], i+1)
@@ -1035,8 +1019,32 @@ func GetDepartmentResourcesTelemetry(
 		args = append(args, departmentId)
 	}
 	deptScopeFilter, _ := buildNodepoolRankingScopeFilters(tenantId, permittedScopes)
+	where += " " + deptScopeFilter
 
-	rawSQL := fmt.Sprintf("SELECT %s FROM %s WHERE %s %s", selectPhrase, from, where, deptScopeFilter)
+	var rawSQL string
+	if isAllocation {
+		rawSQL = fmt.Sprintf(`SELECT SUM(r.%s) as data%s FROM department d
+			JOIN project p ON p.parent_id = d.id AND p.tenant_id = d.tenant_id AND p.cluster_id = d.cluster_id AND p.deleted_at IS NULL
+			JOIN resources r ON r.org_unit_data_id = p.org_unit_data_id AND r.deleted_at IS NULL
+			WHERE %s`, column, selectPhrase, where)
+	} else {
+		sum := fmt.Sprintf("SUM(r.%s)", column)
+		if column == "memory_deserved" {
+			sum = `ROUND(SUM(r.memory_deserved *
+				CASE
+					WHEN r.memory_units IS NULL OR r.memory_units = 'Mib' THEN 1.048576
+					WHEN r.memory_units = 'GB' OR r.memory_units = 'Gb' THEN 1000.0
+					ELSE 1.0
+				END), 3)`
+		}
+		// The inner query is aliased d so the group columns (d.cluster_id) resolve in both levels.
+		rawSQL = fmt.Sprintf(`SELECT %[1]s as data%[2]s FROM (
+			SELECT d.id, d.cluster_id, %[3]s AS total FROM department d
+			JOIN resources r ON r.org_unit_data_id = d.org_unit_data_id AND r.deleted_at IS NULL
+			WHERE %[4]s
+			GROUP BY d.id, d.cluster_id) d`,
+			quotaPrecedence("d.total", "SUM(d.total)"), selectPhrase, quotaPrecedence("r."+column, sum), where)
+	}
 	if len(groupColumns) > 0 {
 		rawSQL += " GROUP BY " + strings.Join(groupColumns, ", ")
 	}
@@ -1045,4 +1053,13 @@ func GetDepartmentResourcesTelemetry(
 	}
 
 	return &telemetryGroupValues, nil
+}
+
+// quotaPrecedence mirrors department_status_view: NULL beats unlimited (-1), which beats the sum.
+func quotaPrecedence(value, sum string) string {
+	return fmt.Sprintf(`CASE
+		WHEN COUNT(*) FILTER (WHERE %[1]s IS NULL) > 0 THEN NULL
+		WHEN COUNT(*) FILTER (WHERE %[1]s = -1) > 0 THEN -1
+		ELSE %[2]s
+	END`, value, sum)
 }
