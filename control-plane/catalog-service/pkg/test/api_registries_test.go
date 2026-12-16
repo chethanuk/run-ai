@@ -372,6 +372,11 @@ var _ = Describe("Registries API tests", Ordered, func() {
 			var fields map[string]any
 			Expect(json.Unmarshal(rec.Body.Bytes(), &fields)).To(Succeed())
 			registryIds[fields["id"].(string)] = TestTenant
+			// Version is internal to presets: a tenant-supplied value is neither stored nor echoed.
+			Expect(fields).NotTo(HaveKey("version"))
+			stored, apiErr := dao.GetRegistryById(ctx, fields["id"].(string))
+			Expect(apiErr).To(BeNil())
+			Expect(stored.Version).To(BeNil(), "stored version")
 			if wantDescription == "" {
 				Expect(fields).NotTo(HaveKey("description"))
 			} else {
@@ -382,6 +387,7 @@ var _ = Describe("Registries API tests", Ordered, func() {
 		Entry("empty", `,"description":""`, ""),
 		Entry("non-empty", `,"description":"internal mirror"`, "internal mirror"),
 		Entry("literal backslash-u0000 text", `,"description":"a\\u0000b"`, `a\u0000b`),
+		Entry("tenant-supplied version is ignored", `,"version":"9.9.9"`, ""),
 	)
 
 	It("create over HTTP with an escaped NUL in the description is rejected", func() {
@@ -748,19 +754,20 @@ var _ = Describe("Registry presets", func() {
 		// A current preset must not take the upgrade branch, which would reset this URL.
 		preset.Url = "https://untouched.example.com"
 		current := storePreset(preset)
+		Expect(current.Url).To(Equal("https://untouched.example.com"), "precondition: sentinel URL stored")
 
 		again := initPresets()
 		Expect(again).To(Equal(current), "current preset row is unchanged")
 	})
 
 	DescribeTable("upgrade restores an outdated preset in place",
-		func(oldVersion *string) {
+		func(oldVersion *string, oldDescription *string) {
 			preset := initPresets()
 
-			preset.Description = nil
+			preset.Description = oldDescription
 			preset.Version = oldVersion
 			outdated := storePreset(preset)
-			Expect(outdated.Description).To(BeNil(), "precondition: description cleared")
+			Expect(outdated.Description).To(Equal(oldDescription), "precondition: old description stored")
 			Expect(outdated.Version).To(Equal(oldVersion), "precondition: old version stored")
 
 			upgraded := initPresets()
@@ -769,7 +776,8 @@ var _ = Describe("Registry presets", func() {
 			Expect(upgraded.Version).To(HaveValue(Equal(presetVersion)), "version is current")
 			expectApiDescription(upgraded.ID.String())
 		},
-		Entry("legacy unversioned row", (*string)(nil)),
-		Entry("explicitly outdated row", convutils.Ref("0.9.0")),
+		Entry("legacy unversioned row", (*string)(nil), (*string)(nil)),
+		Entry("explicitly outdated row", convutils.Ref("0.9.0"), (*string)(nil)),
+		Entry("outdated row with an obsolete description", convutils.Ref("0.9.0"), convutils.Ref("obsolete description")),
 	)
 })
