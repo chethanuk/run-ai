@@ -7,10 +7,12 @@ package test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"time"
 
 	"github.com/dsx-ai-factory/run-ai/control-plane/catalog-service/internal/generated/pkg/api"
+	"github.com/dsx-ai-factory/run-ai/control-plane/catalog-service/pkg/constants"
 	"github.com/dsx-ai-factory/run-ai/control-plane/catalog-service/pkg/database/dao"
 	"github.com/dsx-ai-factory/run-ai/control-plane/catalog-service/pkg/services"
 	"github.com/dsx-ai-factory/run-ai/control-plane/workloads-and-policies/clients/authorization"
@@ -264,6 +266,75 @@ var _ = Describe("Registries API tests", Ordered, func() {
 			}
 		})
 	})
+
+	DescribeTable("description persists through create, get, list and rename",
+		func(description string) {
+			request := api.RegistryIntegrationCreationRequest{
+				Name:        "desc-registry-" + uuid.NewString()[:8],
+				Url:         "https://registry.desc.example.com",
+				ScopeType:   api.SCOPETYPE_TENANT,
+				ScopeId:     TestTenant,
+				Description: description,
+			}
+
+			res, err := registriesApiService.CreateRegistryIntegration(ctx, request)
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusOK))
+			created := res.Body.(api.RegistryIntegration)
+			registryIds[created.Id] = TestTenant
+			Expect(created.Description).To(Equal(description), "create response")
+
+			// Empty descriptions are omitted from the JSON response, like helm repos.
+			body, jsonErr := json.Marshal(created)
+			Expect(jsonErr).NotTo(HaveOccurred())
+			var fields map[string]any
+			Expect(json.Unmarshal(body, &fields)).To(Succeed())
+			if description == "" {
+				Expect(fields).NotTo(HaveKey("description"), "json response")
+			} else {
+				Expect(fields).To(HaveKeyWithValue("description", description), "json response")
+			}
+
+			stored, apiErr := dao.GetRegistryById(ctx, created.Id)
+			Expect(apiErr).To(BeNil())
+			if description == "" {
+				Expect(stored.Description).To(BeNil(), "stored model")
+			} else {
+				Expect(stored.Description).To(HaveValue(Equal(description)), "stored model")
+			}
+
+			res, err = registriesApiService.GetRegistryIntegrationById(ctx, created.Id)
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusOK))
+			Expect(res.Body.(api.RegistryIntegration).Description).To(Equal(description), "get")
+
+			res, err = registriesApiService.ListRegistryIntegrations(ctx)
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusOK))
+			var listed *api.RegistryIntegration
+			for _, r := range res.Body.(api.RegistryIntegrationListResponse).Registries {
+				if r.Id == created.Id {
+					listed = &r
+				}
+			}
+			Expect(listed).NotTo(BeNil(), "created registry should be listed")
+			Expect(listed.Description).To(Equal(description), "list")
+
+			res, err = registriesApiService.UpdateRegistryIntegration(ctx, created.Id, api.RegistryIntegrationUpdateRequest{Name: request.Name + "-renamed"})
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusOK))
+			Expect(res.Body.(api.RegistryIntegration).Description).To(Equal(description), "rename response")
+
+			res, err = registriesApiService.GetRegistryIntegrationById(ctx, created.Id)
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusOK))
+			reloaded := res.Body.(api.RegistryIntegration)
+			Expect(reloaded.Name).To(Equal(request.Name+"-renamed"), "get after rename")
+			Expect(reloaded.Description).To(Equal(description), "get after rename")
+		},
+		Entry("with description", "internal mirror for CI images"),
+		Entry("without description", ""),
+	)
 
 	Context("update registry", func() {
 		var (
@@ -530,3 +601,54 @@ func validateRegistry(actual api.RegistryIntegration, requested api.RegistryInte
 	Expect(actual.CreatedBy).To(Equal(TestUser), "CreatedBy")
 	Expect(actual.UpdatedBy).To(Equal(TestUser), "UpdatedBy")
 }
+
+var _ = Describe("Registry presets", Ordered, func() {
+	var ctx context.Context
+	var presetId string
+
+	findPreset := func() *api.RegistryIntegration {
+		res, err := services.NewRegistriesAPIService().ListRegistryIntegrations(ctx)
+		Expect(err).To(BeNil())
+		Expect(res.Code).To(Equal(http.StatusOK))
+		for _, r := range res.Body.(api.RegistryIntegrationListResponse).Registries {
+			if r.ScopeType == api.SCOPETYPE_SYSTEM && r.Name == constants.InternalNgcIntegrationName {
+				return &r
+			}
+		}
+		return nil
+	}
+
+	expectPresetDescription := func() {
+		listed := findPreset()
+		Expect(listed).NotTo(BeNil(), "preset should be listed")
+		presetId = listed.Id
+		Expect(listed.Description).To(Equal("NVIDIA GPU Cloud Registry"), "list")
+
+		res, err := services.NewRegistriesAPIService().GetRegistryIntegrationById(ctx, presetId)
+		Expect(err).To(BeNil())
+		Expect(res.Code).To(Equal(http.StatusOK))
+		Expect(res.Body.(api.RegistryIntegration).Description).To(Equal("NVIDIA GPU Cloud Registry"), "get")
+	}
+
+	BeforeAll(func() {
+		ctx = SetContext(TestTenant, TestUser)
+		authorization.SetMock(&SimpleMockFactory{})
+		Expect(findPreset()).To(BeNil(), "preset must not exist before the first initialization")
+	})
+
+	AfterAll(func() {
+		if presetId != "" {
+			Expect(dao.DeleteRegistry(ctx, presetId)).To(BeNil())
+		}
+	})
+
+	It("first initialization stores the preset description", func() {
+		services.InitRegistriesPresets()
+		expectPresetDescription()
+	})
+
+	It("re-initialization keeps the preset description", func() {
+		services.InitRegistriesPresets()
+		expectPresetDescription()
+	})
+})

@@ -82,17 +82,23 @@ func apiToModelRegistryIntegration(ctx context.Context, request api.RegistryInte
 		request.ScopeId = *tenantId
 	}
 
+	var description *string
+	if request.Description != "" {
+		description = &request.Description
+	}
+
 	return &models.Registry{
-		ID:        uuid.New(),
-		Name:      request.Name,
-		Url:       request.Url,
-		ScopeType: string(request.ScopeType),
-		ScopeId:   request.ScopeId,
-		TenantId:  tenantId,
-		CreatedBy: convutils.Deref(subjectId, "unknown"),
-		UpdatedBy: convutils.Deref(subjectId, "unknown"),
-		CreatedAt: time.Now(),
-		UpdatedAt: time.Now(),
+		ID:          uuid.New(),
+		Name:        request.Name,
+		Url:         request.Url,
+		Description: description,
+		ScopeType:   string(request.ScopeType),
+		ScopeId:     request.ScopeId,
+		TenantId:    tenantId,
+		CreatedBy:   convutils.Deref(subjectId, "unknown"),
+		UpdatedBy:   convutils.Deref(subjectId, "unknown"),
+		CreatedAt:   time.Now(),
+		UpdatedAt:   time.Now(),
 	}, nil
 }
 
