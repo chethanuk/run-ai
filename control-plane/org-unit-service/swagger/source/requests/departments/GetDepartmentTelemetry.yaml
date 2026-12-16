@@ -28,5 +28,7 @@ get:
       $ref: '../../../../../infra/openapi/docs/responses/401Unauthorized.yaml'
     403:
       $ref: '../../../../../infra/openapi/docs/responses/403Forbidden.yaml'
+    500:
+      $ref: '../../../../../infra/openapi/docs/responses/500InternalServerError.yaml'
     503:
       $ref: '../../../../../infra/openapi/docs/responses/503ServiceUnavailable.yaml'

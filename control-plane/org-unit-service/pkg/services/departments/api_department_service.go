@@ -625,9 +625,12 @@ func (s *DepartmentApiService) GetDepartmentsTelemetry(
 		}
 	}
 	if clusterId != "" {
-		if _, err := uuid.Parse(clusterId); err != nil {
+		parsed, err := uuid.Parse(clusterId)
+		if err != nil {
 			return telemetryBadRequest(err, fmt.Sprintf("clusterId %v invalid", clusterId)), nil
 		}
+		// uuid.Parse accepts forms Postgres rejects (urn:uuid:...), so bind the canonical form.
+		clusterId = parsed.String()
 	}
 
 	tenantId, err := services.ParseTenantId(ctx)
