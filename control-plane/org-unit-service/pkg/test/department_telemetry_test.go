@@ -1,0 +1,382 @@
+/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package testing
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+
+	authorization_api "github.com/dsx-ai-factory/run-ai/control-plane/authorization/pkg/client/generated"
+	authorization_utils "github.com/dsx-ai-factory/run-ai/control-plane/authorization/pkg/client/helpers"
+	clustersOpenapi "github.com/dsx-ai-factory/run-ai/control-plane/cluster-service/pkg/client/generated"
+	"github.com/dsx-ai-factory/run-ai/control-plane/cluster-service/pkg/client/mocks"
+	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/generated/pkg/api"
+	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/pkg/services"
+	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/pkg/services/departments"
+	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/pkg/services/projects"
+	"github.com/dsx-ai-factory/run-ai/runai-common-packages/runaidb"
+	"github.com/google/uuid"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	"github.com/stretchr/testify/mock"
+	"k8s.io/utils/ptr"
+)
+
+// Fixtures (tenant A unless noted). Departments carry their own quota; allocation comes from child projects.
+//
+//	d1 cluster1: default gpu 8 cpu 10 mem 1 GB,   np2 gpu 4 cpu 5   mem 500 Mib  -> gpu 12, cpu 15, mem 1524.288 MB
+//	d2 cluster1: default gpu 2 cpu -  mem 100 MB, np2 gpu 1 cpu -   mem 100 MB   -> gpu 3,  cpu unlimited, mem 200 MB
+//	d3 cluster2: default gpu -1 cpu 1 mem 1 GB,   np2 gpu 2 cpu 1   mem 1 GB     -> gpu unlimited, cpu 2, mem 2000 MB
+//	d4 cluster1: no resources, no projects
+//	tenant B dB on cluster1 (same cluster id): gpu 100+100, child pB
+//
+// Child allocation through getProjectStatusRequest(x): per project gpu 2x+3, cpu 1000*(2x+3), memory 100*(2x+3),
+// non-preemptible gpu 2x+5 (default pool x / x+1, np2 x+3 / x+4).
+//
+//	p1a (d1) x=1 -> gpu 5; p1b (d1) x=2 -> gpu 7; p2a (d2) x=0 -> gpu 3 (default pool 0); p3a (d3) x=4 -> gpu 11; pB x=50 -> gpu 103
+var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
+	const tenantA, tenantB = "75541", "75542"
+	ctxA := SetContext(tenantA, TestUser)
+	ctxB := SetContext(tenantB, TestUser)
+
+	// ids maps fixture keys used in table entries ("d1", "cluster1", ...) to real ids created in BeforeAll.
+	ids := map[string]string{"cluster1": uuid.New().String(), "cluster2": uuid.New().String()}
+	resolve := func(key string) string {
+		if id, ok := ids[key]; ok {
+			return id
+		}
+		return key
+	}
+
+	var departmentApiService api.DepartmentsAPIServicer
+	var projectApiService api.ProjectsAPIServicer
+
+	type query struct {
+		clusterId    string
+		nodepoolName string
+		departmentId string
+		groupBy      []string
+	}
+
+	scopedCtx := func(ctx context.Context, scopes *authorization_api.PermittedScopes) context.Context {
+		if scopes == nil {
+			return ctx
+		}
+		resolved := &authorization_api.PermittedScopes{Tenants: scopes.Tenants}
+		for _, key := range scopes.Clusters {
+			resolved.Clusters = append(resolved.Clusters, resolve(key))
+		}
+		for _, key := range scopes.Departments {
+			resolved.Departments = append(resolved.Departments, resolve(key))
+		}
+		for _, key := range scopes.Projects {
+			resolved.Projects = append(resolved.Projects, resolve(key))
+		}
+		return context.WithValue(ctx, authorization_utils.PermittedScopesKey, resolved)
+	}
+
+	// departmentTelemetry calls the service and returns value by CLUSTER_ID group ("" when ungrouped).
+	departmentTelemetry := func(ctx context.Context, telemetryType api.OrgUnitTelemetryType, q query) map[string]string {
+		response, err := departmentApiService.GetDepartmentsTelemetry(ctx, telemetryType,
+			resolve(q.clusterId), q.nodepoolName, resolve(q.departmentId), q.groupBy)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(response.Code).To(Equal(http.StatusOK), "%+v", response.Body)
+		telemetry := httpResponseBodyToTelemetryResponse(response)
+		Expect(telemetry.Type).To(Equal(string(telemetryType)))
+		values := map[string]string{}
+		for _, value := range telemetry.Values {
+			key := ""
+			if len(q.groupBy) > 0 {
+				Expect(value.Groups).To(HaveLen(1))
+				Expect(value.Groups[0].Key).To(Equal("CLUSTER_ID"))
+				key = value.Groups[0].Value
+			} else {
+				Expect(value.Groups).To(BeEmpty())
+			}
+			Expect(values).NotTo(HaveKey(key))
+			values[key] = value.Value
+		}
+		return values
+	}
+
+	expectTelemetry := func(ctx context.Context, telemetryType api.OrgUnitTelemetryType, q query, expected map[string]string) {
+		resolved := map[string]string{}
+		for key, value := range expected {
+			resolved[resolve(key)] = value
+		}
+		Expect(departmentTelemetry(ctx, telemetryType, q)).To(Equal(resolved))
+	}
+
+	projectTelemetry := func(telemetryType api.OrgUnitTelemetryType, clusterId, nodepoolId, departmentId string) string {
+		response, err := projectApiService.GetProjectsTelemetry(ctxA, telemetryType, resolve(clusterId), nodepoolId, resolve(departmentId), "", []string{})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(response.Code).To(Equal(http.StatusOK))
+		telemetry := httpResponseBodyToTelemetryResponse(response)
+		Expect(telemetry.Values).To(HaveLen(1))
+		return telemetry.Values[0].Value
+	}
+
+	pool := func(npId float32, npName string, gpu float64, cpu *float64, memory float64, units api.Units) api.ResourcesNullable {
+		return api.ResourcesNullable{
+			NodePool: &api.ResourcesNodePool{Id: fmt.Sprint(npId), Name: npName},
+			Gpu:      api.ResourcesNullableGpu{Deserved: ptr.To(gpu)},
+			Cpu:      &api.ResourcesCpu{Deserved: cpu},
+			Memory:   &api.ResourcesMemory{Deserved: ptr.To(memory), Units: units},
+		}
+	}
+
+	createDepartment := func(ctx context.Context, key, clusterKey string, resources []api.ResourcesNullable) {
+		response, err := departmentApiService.CreateDepartment(ctx, api.DepartmentCreationRequest{
+			Name:      createDepartmentName(),
+			ClusterId: resolve(clusterKey),
+			Resources: resources,
+		})
+		Expect(err).NotTo(HaveOccurred())
+		Expect(response.Code).To(Equal(http.StatusCreated), "%+v", response.Body)
+		ids[key] = response.Body.(api.Department).Id
+	}
+
+	createProject := func(ctx context.Context, key, parentKey, clusterKey string, allocation float64) {
+		parentId := resolve(parentKey)
+		response, err := projectApiService.CreateProject(ctx, getProjectRequest(createProjectName(), &parentId, resolve(clusterKey), 0))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(response.Code).To(Equal(http.StatusCreated), "%+v", response.Body)
+		ids[key] = response.Body.(api.Project).Id
+		response, err = projectApiService.UpdateProjectStatus(ctx, getProjectStatusRequest(allocation, ids[key], resolve(clusterKey)))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(response.Code).To(BeNumerically("<", 300), "%+v", response.Body)
+	}
+
+	BeforeAll(func() {
+		clusterServiceClient := mocks.IClusterClient{}
+		clusterServiceClient.On("GetClusterMinimalDataById", mock.Anything, mock.Anything).Return(&clustersOpenapi.ClustersMinimalData{
+			Uuid:    ids["cluster1"],
+			Version: *clustersOpenapi.NewNullableString(ptr.To(services.ResourcePriorityMinVersion)),
+		}, nil)
+		clusterServiceClient.On("GetNodePoolsMinimalByCluster", mock.Anything, mock.Anything).Return(&clustersOpenapi.GetNodepoolsMinimal200Response{
+			Nodepools: []clustersOpenapi.NodepoolMinimal{
+				{Name: defaultNodePoolName, Id: fmt.Sprint(defaultNodePoolId), SchedulingCapabilities: NpSchedCapabilitiesDefault(true, false)},
+				{Name: nodePool2Name, Id: fmt.Sprint(nodePool2Id), SchedulingCapabilities: NpSchedCapabilitiesDefault(true, false)},
+			},
+		}, nil)
+		departmentApiService = departments.NewDepartmentApiService(&clusterServiceClient, nil)
+		projectApiService = projects.NewProjectApiService(services.ProjectDeletionService{}, &clusterServiceClient, nil)
+
+		createDepartment(ctxA, "d1", "cluster1", []api.ResourcesNullable{
+			pool(defaultNodePoolId, defaultNodePoolName, 8, ptr.To(10.0), 1, api.UNITS_GB),
+			pool(nodePool2Id, nodePool2Name, 4, ptr.To(5.0), 500, api.UNITS_MIB),
+		})
+		createDepartment(ctxA, "d2", "cluster1", []api.ResourcesNullable{
+			pool(defaultNodePoolId, defaultNodePoolName, 2, nil, 100, api.UNITS_MB),
+			pool(nodePool2Id, nodePool2Name, 1, nil, 100, api.UNITS_MB),
+		})
+		createDepartment(ctxA, "d3", "cluster2", []api.ResourcesNullable{
+			pool(defaultNodePoolId, defaultNodePoolName, -1, ptr.To(1.0), 1, api.UNITS_GB),
+			pool(nodePool2Id, nodePool2Name, 2, ptr.To(1.0), 1, api.UNITS_GB),
+		})
+		createDepartment(ctxA, "d4", "cluster1", []api.ResourcesNullable{})
+		createDepartment(ctxB, "dB", "cluster1", []api.ResourcesNullable{
+			pool(defaultNodePoolId, defaultNodePoolName, 100, ptr.To(100.0), 100, api.UNITS_GB),
+			pool(nodePool2Id, nodePool2Name, 100, ptr.To(100.0), 100, api.UNITS_GB),
+		})
+
+		createProject(ctxA, "p1a", "d1", "cluster1", 1)
+		createProject(ctxA, "p1b", "d1", "cluster1", 2)
+		createProject(ctxA, "p2a", "d2", "cluster1", 0)
+		createProject(ctxA, "p3a", "d3", "cluster2", 4)
+		createProject(ctxB, "pB", "dB", "cluster1", 50)
+	})
+
+	AfterAll(func() {
+		// Departments with child projects cannot be deleted, so projects go first.
+		for _, orgUnit := range []struct {
+			ctx       context.Context
+			key       string
+			isProject bool
+		}{
+			{ctxA, "p1a", true}, {ctxA, "p1b", true}, {ctxA, "p2a", true}, {ctxA, "p3a", true}, {ctxB, "pB", true},
+			{ctxA, "d1", false}, {ctxA, "d2", false}, {ctxA, "d3", false}, {ctxA, "d4", false}, {ctxB, "dB", false},
+		} {
+			id, ok := ids[orgUnit.key]
+			if !ok {
+				continue
+			}
+			var err error
+			if orgUnit.isProject {
+				_, err = projectApiService.DeleteProject(orgUnit.ctx, id, "", false)
+			} else {
+				_, err = departmentApiService.DeleteDepartment(orgUnit.ctx, id)
+			}
+			Expect(err).NotTo(HaveOccurred())
+		}
+	})
+
+	DescribeTable("quota follows the department total arithmetic",
+		func(telemetryType api.OrgUnitTelemetryType, q query, expected map[string]string) {
+			expectTelemetry(ctxA, telemetryType, q, expected)
+		},
+		Entry("GPU, no filters: unlimited d3 wins", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{}, map[string]string{"": "-1"}),
+		Entry("GPU, cluster1: finite sum of d1 and d2", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "15.00"}),
+		Entry("GPU, grouped by cluster", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{groupBy: []string{"CLUSTER_ID"}},
+			map[string]string{"cluster1": "15.00", "cluster2": "-1"}),
+		Entry("GPU, np2 on cluster1 only", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1", nodepoolName: nodePool2Name}, map[string]string{"": "5.00"}),
+		Entry("GPU, np2 across clusters: same pool name in both", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{nodepoolName: nodePool2Name}, map[string]string{"": "7.00"}),
+		Entry("GPU, d1", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "12.00"}),
+		Entry("CPU, cluster1: d2 has no CPU quota so the total is unlimited", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "-1"}),
+		Entry("CPU, d1", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "15.000"}),
+		Entry("CPU, cluster2", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster2"}, map[string]string{"": "2.000"}),
+		Entry("memory, d1: 1 GB + 500 Mib in MB", api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{departmentId: "d1"}, map[string]string{"": "1524.288"}),
+		Entry("memory, d2: MB unchanged", api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{departmentId: "d2"}, map[string]string{"": "200.000"}),
+		Entry("memory, grouped by cluster", api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{groupBy: []string{"CLUSTER_ID"}},
+			map[string]string{"cluster1": "1724.288", "cluster2": "2000.000"}),
+		Entry("department without resources", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d4"}, map[string]string{"": ""}),
+		Entry("unknown node pool", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{nodepoolName: "missing"}, map[string]string{"": ""}),
+		Entry("unknown cluster, grouped", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: uuid.New().String(), groupBy: []string{"CLUSTER_ID"}}, map[string]string{}),
+	)
+
+	DescribeTable("allocation sums the department's live child projects",
+		func(telemetryType api.OrgUnitTelemetryType, q query, expected map[string]string) {
+			expectTelemetry(ctxA, telemetryType, q, expected)
+		},
+		Entry("GPU, d1", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12.000"}),
+		Entry("CPU, d1", api.ORGUNITTELEMETRYTYPE_CPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12000.000"}),
+		Entry("memory, d1", api.ORGUNITTELEMETRYTYPE_MEMORY_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "1200.000"}),
+		Entry("GPU non-preemptible, d1", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION_NON_PREEMPTIBLE, query{departmentId: "d1"}, map[string]string{"": "16.000"}),
+		Entry("CPU non-preemptible, d1", api.ORGUNITTELEMETRYTYPE_CPU_ALLOCATION_NON_PREEMPTIBLE, query{departmentId: "d1"}, map[string]string{"": "16000.000"}),
+		Entry("memory non-preemptible, d1", api.ORGUNITTELEMETRYTYPE_MEMORY_ALLOCATION_NON_PREEMPTIBLE, query{departmentId: "d1"}, map[string]string{"": "1600.000"}),
+		Entry("GPU, no filters", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{}, map[string]string{"": "26.000"}),
+		Entry("GPU, grouped by cluster", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{groupBy: []string{"CLUSTER_ID"}},
+			map[string]string{"cluster1": "15.000", "cluster2": "11.000"}),
+		Entry("GPU, d1 on np2", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1", nodepoolName: nodePool2Name}, map[string]string{"": "9.000"}),
+		Entry("department without projects", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d4"}, map[string]string{"": ""}),
+		Entry("children with zero allocation (stored as NULL)", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION,
+			query{departmentId: "d2", nodepoolName: defaultNodePoolName}, map[string]string{"": ""}),
+		// D1: allocation is read from the per-pool resources rows, which is what projects telemetry uses.
+		// p2a reports pool statuses only, so its quota_status stays empty while resources.allocated_gpu holds 3.
+		// If department allocation is moved to quota_status, this is the expectation that flips.
+		Entry("pool-only status still counts for d2", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d2"}, map[string]string{"": "3.000"}),
+	)
+
+	DescribeTable("allocation matches projects telemetry for the same filters",
+		func(telemetryType api.OrgUnitTelemetryType) {
+			for _, q := range []query{{}, {clusterId: "cluster1"}, {departmentId: "d1"}} {
+				Expect(departmentTelemetry(ctxA, telemetryType, q)).To(Equal(map[string]string{
+					"": projectTelemetry(telemetryType, q.clusterId, "", q.departmentId),
+				}), "filters %+v", q)
+			}
+			Expect(departmentTelemetry(ctxA, telemetryType, query{nodepoolName: defaultNodePoolName})).To(Equal(map[string]string{
+				"": projectTelemetry(telemetryType, "", fmt.Sprint(defaultNodePoolId), ""),
+			}))
+
+			sum := func(q query) float64 {
+				value, err := strconv.ParseFloat(departmentTelemetry(ctxA, telemetryType, q)[""], 64)
+				Expect(err).NotTo(HaveOccurred())
+				return value
+			}
+			Expect(sum(query{departmentId: "d1", nodepoolName: defaultNodePoolName}) + sum(query{departmentId: "d1", nodepoolName: nodePool2Name})).
+				To(Equal(sum(query{departmentId: "d1"})))
+		},
+		Entry("GPU", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION),
+		Entry("CPU", api.ORGUNITTELEMETRYTYPE_CPU_ALLOCATION),
+		Entry("memory", api.ORGUNITTELEMETRYTYPE_MEMORY_ALLOCATION),
+		Entry("GPU non-preemptible", api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION_NON_PREEMPTIBLE),
+		Entry("CPU non-preemptible", api.ORGUNITTELEMETRYTYPE_CPU_ALLOCATION_NON_PREEMPTIBLE),
+		Entry("memory non-preemptible", api.ORGUNITTELEMETRYTYPE_MEMORY_ALLOCATION_NON_PREEMPTIBLE),
+	)
+
+	DescribeTable("a caller only sees departments visible to them",
+		func(ctxKey string, scopes *authorization_api.PermittedScopes, gpuQuota, cpuQuota, gpuAllocation string) {
+			ctx := map[string]context.Context{"A": ctxA, "B": ctxB}[ctxKey]
+			ctx = scopedCtx(ctx, scopes)
+			expectTelemetry(ctx, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{}, map[string]string{"": gpuQuota})
+			expectTelemetry(ctx, api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{}, map[string]string{"": cpuQuota})
+			expectTelemetry(ctx, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{}, map[string]string{"": gpuAllocation})
+		},
+		Entry("no scopes: tenant A only", "A", nil, "-1", "-1", "26.000"),
+		Entry("tenant scope: same as no scopes", "A", &authorization_api.PermittedScopes{Tenants: []string{tenantA}}, "-1", "-1", "26.000"),
+		Entry("department scope", "A", &authorization_api.PermittedScopes{Departments: []string{"d1"}}, "12.00", "15.000", "12.000"),
+		Entry("cluster scope", "A", &authorization_api.PermittedScopes{Clusters: []string{"cluster2"}}, "-1", "2.000", "11.000"),
+		Entry("department and cluster scopes: union, counted once", "A",
+			&authorization_api.PermittedScopes{Departments: []string{"d1"}, Clusters: []string{"cluster2"}}, "-1", "17.000", "23.000"),
+		Entry("project-only scope sees no department", "A", &authorization_api.PermittedScopes{Projects: []string{"p1a"}}, "", "", ""),
+		Entry("empty scopes", "A", &authorization_api.PermittedScopes{}, "", "", ""),
+		Entry("tenant B sees only its own department", "B", nil, "200.00", "200.000", "103.000"),
+	)
+
+	DescribeTable("the HTTP endpoint validates its query",
+		func(rawQuery string, expectedStatus int) {
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/org-unit/departments/telemetry?"+rawQuery, nil).WithContext(ctxA)
+			recorder := httptest.NewRecorder()
+			api.NewDepartmentsAPIController(departmentApiService).GetDepartmentsTelemetry(recorder, request)
+			Expect(recorder.Code).To(Equal(expectedStatus), recorder.Body.String())
+			if expectedStatus != http.StatusOK {
+				return
+			}
+			var body map[string]any
+			Expect(json.Unmarshal(recorder.Body.Bytes(), &body)).To(Succeed())
+			Expect(body).To(HaveKey("type"))
+			Expect(body).To(HaveKey("timestamp"))
+			Expect(body).To(HaveKey("values"))
+		},
+		Entry("missing telemetryType", "", http.StatusBadRequest),
+		Entry("unknown telemetryType", "telemetryType=BOGUS", http.StatusBadRequest),
+		Entry("internal-only telemetryType", "telemetryType=PROJECTS_COUNT", http.StatusBadRequest),
+		Entry("project groupBy", "telemetryType=GPU_QUOTA&groupBy=ProjectId", http.StatusBadRequest),
+		Entry("too many groups", "telemetryType=GPU_QUOTA&groupBy=CLUSTER_ID,CLUSTER_ID,CLUSTER_ID", http.StatusBadRequest),
+		Entry("empty groupBy", "telemetryType=GPU_QUOTA&groupBy=", http.StatusOK),
+		Entry("grouped by cluster", "telemetryType=GPU_ALLOCATION&groupBy=CLUSTER_ID", http.StatusOK),
+	)
+
+	It("returns CLUSTER_ID groups over HTTP", func() {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/org-unit/departments/telemetry?telemetryType=GPU_QUOTA&groupBy=CLUSTER_ID", nil).WithContext(ctxA)
+		recorder := httptest.NewRecorder()
+		api.NewDepartmentsAPIController(departmentApiService).GetDepartmentsTelemetry(recorder, request)
+		Expect(recorder.Code).To(Equal(http.StatusOK), recorder.Body.String())
+		var telemetry api.TelemetryResponse
+		Expect(json.Unmarshal(recorder.Body.Bytes(), &telemetry)).To(Succeed())
+		Expect(telemetry.Type).To(Equal(string(api.ORGUNITTELEMETRYTYPE_GPU_QUOTA)))
+		Expect(telemetry.Values).To(HaveLen(2))
+		for _, value := range telemetry.Values {
+			Expect(value.Groups).To(HaveLen(1))
+			Expect(value.Groups[0].Key).To(Equal("CLUSTER_ID"))
+		}
+	})
+
+	// Lifecycle specs run last because they delete fixtures.
+	It("drops a deleted project's allocation and keeps the department quota", func() {
+		deleteResponse, err := projectApiService.DeleteProject(ctxA, ids["p1b"], "", false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deleteResponse.Code).To(Equal(http.StatusNoContent))
+		delete(ids, "p1b")
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "5.000"})
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "12.00"})
+	})
+
+	It("ignores a deleted resources row", func() {
+		Expect(runaidb.DB().Actual().Exec(
+			`UPDATE resources SET deleted_at = NOW() WHERE node_pool_name = ? AND org_unit_data_id = (SELECT org_unit_data_id FROM project WHERE id = ?)`,
+			nodePool2Name, ids["p1a"]).Error).To(Succeed())
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "1.000"})
+	})
+
+	It("drops a deleted department's quota and allocation", func() {
+		deleteResponse, err := projectApiService.DeleteProject(ctxA, ids["p2a"], "", false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deleteResponse.Code).To(Equal(http.StatusNoContent))
+		delete(ids, "p2a")
+		deleteResponse, err = departmentApiService.DeleteDepartment(ctxA, ids["d2"])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(deleteResponse.Code).To(Equal(http.StatusNoContent))
+		delete(ids, "d2")
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "12.00"})
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "15.000"})
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{clusterId: "cluster1"}, map[string]string{"": "1.000"})
+	})
+})

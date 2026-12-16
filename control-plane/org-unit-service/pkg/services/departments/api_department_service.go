@@ -36,6 +36,7 @@ import (
 	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/generated/pkg/api"
 	"github.com/dsx-ai-factory/run-ai/runai-application-packages/convutils"
 	"github.com/dsx-ai-factory/run-ai/runai-application-packages/queryapi"
+	telemetry "github.com/dsx-ai-factory/run-ai/runai-application-packages/telemetry"
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/runaictx"
 
 	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/pkg/database/dao"
@@ -613,7 +614,61 @@ func (s *DepartmentApiService) GetDepartmentsTelemetry(
 	departmentId string,
 	groupBy []string,
 ) (api.ImplResponse, error) {
-	panic("implement me")
+	modelGroupBy, err := telemetry.GetModelGroupBy(groupBy, map[string][]string{"CLUSTER_ID": {"d.cluster_id"}})
+	if err != nil {
+		errResponse := services.HandleError(err, http.StatusBadRequest, fmt.Sprintf("groupBy %v invalid", groupBy))
+		return errResponse, nil
+	}
+
+	tenantId, err := services.ParseTenantId(ctx)
+	if err != nil {
+		errResponse := services.HandleError(err, http.StatusBadRequest, "tenantId invalid")
+		return errResponse, nil
+	}
+
+	permittedScopes, err := auth_client.ParsePermittedScopes(ctx)
+	if err != nil {
+		permittedScopes = nil
+	}
+
+	timestamp := time.Now()
+	column, isAllocation, err := getTelemetryColumn(telemetryType)
+	if err != nil {
+		errResponse := services.HandleError(err, http.StatusBadRequest, fmt.Sprintf("telemetry type %v invalid", telemetryType))
+		return errResponse, nil
+	}
+	telemetryGroups, daoErr := dao.GetDepartmentResourcesTelemetry(ctx, column, isAllocation, *tenantId, permittedScopes, clusterId, nodepoolName, departmentId, modelGroupBy)
+	if daoErr != nil {
+		errResponse := services.HandleDbError(ctx, daoErr, fmt.Sprintf("Failed to get department telemetry %v", telemetryType))
+		return errResponse, nil
+	}
+	return api.Response(http.StatusOK, services.TelemetryGroupsToApi(string(telemetryType), timestamp, *telemetryGroups, groupBy)), nil
+}
+
+// getTelemetryColumn maps a telemetry type to its resources column and whether it is summed over child projects.
+func getTelemetryColumn(telemetryType api.OrgUnitTelemetryType) (string, bool, error) {
+	switch telemetryType {
+	case api.ORGUNITTELEMETRYTYPE_GPU_QUOTA:
+		return "gpu_deserved", false, nil
+	case api.ORGUNITTELEMETRYTYPE_CPU_QUOTA:
+		return "cpu_deserved", false, nil
+	case api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA:
+		return "memory_deserved", false, nil
+	case api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION:
+		return "allocated_gpu", true, nil
+	case api.ORGUNITTELEMETRYTYPE_CPU_ALLOCATION:
+		return "allocated_cpu", true, nil
+	case api.ORGUNITTELEMETRYTYPE_MEMORY_ALLOCATION:
+		return "allocated_memory", true, nil
+	case api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION_NON_PREEMPTIBLE:
+		return "allocated_non_preemptible_gpu", true, nil
+	case api.ORGUNITTELEMETRYTYPE_CPU_ALLOCATION_NON_PREEMPTIBLE:
+		return "allocated_non_preemptible_cpu", true, nil
+	case api.ORGUNITTELEMETRYTYPE_MEMORY_ALLOCATION_NON_PREEMPTIBLE:
+		return "allocated_non_preemptible_memory", true, nil
+	default:
+		return "", false, fmt.Errorf("telemetry type %s invalid", telemetryType)
+	}
 }
 
 func (s *DepartmentApiService) GetDepartmentMetrics(

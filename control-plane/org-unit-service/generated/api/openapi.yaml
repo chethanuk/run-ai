@@ -2740,7 +2740,8 @@ paths:
         resource-type: department
         action: read
       x-service: org-unit-service
-      x-test-coverage: not-applicable
+      x-test-coverage:
+      - control-plane/org-unit-service/pkg/test/department_telemetry_test.go
   /api/v1/org-unit/departments/count:
     get:
       description: count departments

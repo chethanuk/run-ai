@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dsx-ai-factory/run-ai/runai-application-packages/queryapi"
@@ -20,6 +21,7 @@ import (
 	openapi "github.com/dsx-ai-factory/run-ai/control-plane/authorization/pkg/client/generated"
 	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/pkg/database/models"
 	"github.com/dsx-ai-factory/run-ai/runai-application-packages/dbmodels"
+	telemetry "github.com/dsx-ai-factory/run-ai/runai-application-packages/telemetry"
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/cache/v2"
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/logging"
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/runaictx"
@@ -970,4 +972,77 @@ func GetDepartmentsByClusters(ctx context.Context, tenantId string, clusterIds [
 	}
 
 	return departments, nil
+}
+
+// GetDepartmentResourcesTelemetry sums department telemetry over the given filters.
+// Quota columns read the departments' own resources rows and follow department_status_view:
+// a NULL or negative (unlimited) quota in any matched row makes the total -1, and memory is converted to MB.
+// Allocation columns sum the resources rows of the departments' live child projects.
+func GetDepartmentResourcesTelemetry(
+	ctx context.Context,
+	column string,
+	isAllocation bool,
+	tenantId string,
+	permittedScopes *openapi.PermittedScopes,
+	clusterId string,
+	nodepoolName string,
+	departmentId string,
+	groupBy [][]string,
+) (*[]telemetry.TelemetryGroupValue, error) {
+	telemetryGroupValues := []telemetry.TelemetryGroupValue{}
+
+	dataPhrase := fmt.Sprintf("SUM(r.%s)", column)
+	from := "department d JOIN resources r ON r.org_unit_data_id = d.org_unit_data_id AND r.deleted_at IS NULL"
+	if isAllocation {
+		from = `department d
+			JOIN project p ON p.parent_id = d.id AND p.deleted_at IS NULL
+			JOIN resources r ON r.org_unit_data_id = p.org_unit_data_id AND r.deleted_at IS NULL`
+	} else {
+		if column == "memory_deserved" {
+			dataPhrase = `ROUND(SUM(r.memory_deserved *
+				CASE
+					WHEN r.memory_units IS NULL OR r.memory_units = 'Mib' THEN 1.048576
+					WHEN r.memory_units = 'GB' OR r.memory_units = 'Gb' THEN 1000.0
+					ELSE 1.0
+				END), 3)`
+		}
+		dataPhrase = fmt.Sprintf("CASE WHEN COUNT(*) FILTER (WHERE r.%[1]s IS NULL OR r.%[1]s < 0) > 0 THEN -1 ELSE %[2]s END", column, dataPhrase)
+	}
+
+	selectPhrase := dataPhrase + " as data"
+	var groupColumns []string
+	for i, groups := range groupBy {
+		selectPhrase = fmt.Sprintf("%s, %s as group%d_main_value", selectPhrase, groups[0], i+1)
+		groupColumns = append(groupColumns, groups[0])
+		if len(groups) > 1 {
+			selectPhrase = fmt.Sprintf("%s, %s as group%d_secondary_value", selectPhrase, groups[1], i+1)
+			groupColumns = append(groupColumns, groups[1])
+		}
+	}
+
+	where := "d.tenant_id = ? AND d.deleted_at IS NULL"
+	args := []any{tenantId}
+	if clusterId != "" {
+		where += " AND d.cluster_id = ?"
+		args = append(args, clusterId)
+	}
+	if nodepoolName != "" {
+		where += " AND r.node_pool_name = ?"
+		args = append(args, nodepoolName)
+	}
+	if departmentId != "" {
+		where += " AND d.id = ?"
+		args = append(args, departmentId)
+	}
+	deptScopeFilter, _ := buildNodepoolRankingScopeFilters(tenantId, permittedScopes)
+
+	rawSQL := fmt.Sprintf("SELECT %s FROM %s WHERE %s %s", selectPhrase, from, where, deptScopeFilter)
+	if len(groupColumns) > 0 {
+		rawSQL += " GROUP BY " + strings.Join(groupColumns, ", ")
+	}
+	if _, err := runaidb.DB().WithContext(ctx).Raw(rawSQL, args...).Scan(&telemetryGroupValues); err != nil {
+		return &telemetryGroupValues, err
+	}
+
+	return &telemetryGroupValues, nil
 }
