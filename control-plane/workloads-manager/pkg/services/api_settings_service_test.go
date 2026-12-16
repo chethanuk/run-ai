@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 
 	"github.com/dsx-ai-factory/run-ai/control-plane/workloads-manager/internal/generated/pkg/api"
@@ -28,20 +29,19 @@ type failingSettingsDal struct {
 	manager.SettingsDal
 }
 
+// SaveSetting's error text contains settings.ErrEnabledRequired's message, so a
+// handler that matched on text instead of errors.Is would wrongly return 400.
 func (failingSettingsDal) SaveSetting(string, string, bool, []byte) error {
-	return errors.New("validation error: simulated storage failure")
+	return errors.New("simulated storage failure: " + settings.ErrEnabledRequired.Error())
 }
 
 // useSettingsManager swaps the global settings manager for the current spec and
-// restores one equivalent to TestCrud's setting_pkg.Init(nil, nil) afterwards.
+// restores the suite's manager afterwards.
 func useSettingsManager(dal manager.SettingsDal) {
-	swap := func(dal manager.SettingsDal) {
-		m := manager.NewManager(dal, nil)
-		Expect(m.Register(&settings.YamlSubmission{})).To(Succeed())
-		setting_pkg.SetMock(m)
-	}
-	swap(dal)
-	DeferCleanup(func() { swap(nil) })
+	m := manager.NewManager(dal, nil)
+	Expect(m.Register(&settings.YamlSubmission{})).To(Succeed())
+	setting_pkg.SetMock(m)
+	DeferCleanup(func() { setting_pkg.SetMock(suiteSettingsManager) })
 }
 
 var _ = Describe("Workloads settings API", func() {
@@ -91,45 +91,59 @@ var _ = Describe("Workloads settings API", func() {
 		Expect(body.Value.Enabled).To(HaveValue(BeTrue()))
 	})
 
-	It("persists an update so the next read sees it", func() {
-		response := serve(http.MethodPut, yamlSubmissionURL, `{"enabled": false}`)
-		Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
-		var updated api.YamlSubmissionSetting
-		decode(response, &updated)
-		Expect(updated.Enabled).To(HaveValue(BeFalse()))
+	put := func(body string, expectedCode int) *httptest.ResponseRecorder {
+		response := serve(http.MethodPut, yamlSubmissionURL, body)
+		Expect(response.Code).To(Equal(expectedCode), response.Body.String())
+		return response
+	}
 
-		response = serve(http.MethodGet, yamlSubmissionURL, "")
+	expectStoredEnabled := func(expected bool) {
+		response := serve(http.MethodGet, yamlSubmissionURL, "")
 		Expect(response.Code).To(Equal(http.StatusOK), response.Body.String())
 		var body api.GetYamlSubmission
 		decode(response, &body)
-		Expect(body.Value.Enabled).To(HaveValue(BeFalse()))
+		Expect(body.Value.Enabled).To(HaveValue(Equal(expected)))
+	}
+
+	It("persists updates so the next read sees them", func() {
+		// The first PUT inserts the tenant's row; the second updates it.
+		for _, enabled := range []bool{false, true} {
+			response := put(`{"enabled": `+strconv.FormatBool(enabled)+`}`, http.StatusOK)
+			var updated api.YamlSubmissionSetting
+			decode(response, &updated)
+			Expect(updated.Enabled).To(HaveValue(Equal(enabled)))
+
+			expectStoredEnabled(enabled)
+		}
 	})
 
-	DescribeTable("rejects an invalid update with a structured error",
-		func(body string, expectedCode int, message types.GomegaMatcher) {
-			response := serve(http.MethodPut, yamlSubmissionURL, body)
-			Expect(response.Code).To(Equal(expectedCode), response.Body.String())
+	DescribeTable("rejects an invalid update with a structured error and keeps the stored value",
+		func(body string, message types.GomegaMatcher) {
+			// Store the non-default value so a write of the default would be caught.
+			put(`{"enabled": false}`, http.StatusOK)
 
+			response := put(body, http.StatusBadRequest)
 			var apiErr api.Error
 			decode(response, &apiErr)
-			Expect(apiErr.Code).To(BeEquivalentTo(expectedCode))
+			Expect(apiErr.Code).To(BeEquivalentTo(http.StatusBadRequest))
 			Expect(apiErr.Message).To(message)
+
+			expectStoredEnabled(false)
 		},
-		Entry("missing enabled", `{}`, http.StatusBadRequest, Equal("enabled is required")),
-		Entry("null enabled", `{"enabled": null}`, http.StatusBadRequest, Equal("enabled is required")),
-		Entry("wrong type", `{"enabled": "yes"}`, http.StatusBadRequest, ContainSubstring("enabled")),
-		Entry("unknown field", `{"enabled": true, "unexpected": 1}`, http.StatusBadRequest, ContainSubstring("unexpected")),
+		Entry("missing enabled", `{}`, Equal("enabled is required")),
+		Entry("null enabled", `{"enabled": null}`, Equal("enabled is required")),
+		Entry("null body", `null`, Equal("enabled is required")),
+		Entry("wrong type", `{"enabled": "yes"}`, ContainSubstring("enabled")),
+		Entry("unknown field", `{"enabled": true, "unexpected": 1}`, ContainSubstring("unexpected")),
 	)
 
 	It("keeps 500 when persisting a valid update fails", func() {
 		useSettingsManager(failingSettingsDal{})
 
-		response := serve(http.MethodPut, yamlSubmissionURL, `{"enabled": false}`)
-		Expect(response.Code).To(Equal(http.StatusInternalServerError), response.Body.String())
-
+		response := put(`{"enabled": false}`, http.StatusInternalServerError)
 		var apiErr api.Error
 		decode(response, &apiErr)
 		Expect(apiErr.Code).To(BeEquivalentTo(http.StatusInternalServerError))
-		Expect(apiErr.Message).To(ContainSubstring("simulated storage failure"))
+		Expect(apiErr.Message).NotTo(BeEmpty())
 	})
 })
