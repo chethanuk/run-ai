@@ -381,7 +381,33 @@ var _ = Describe("Registries API tests", Ordered, func() {
 		Entry("omitted", "", ""),
 		Entry("empty", `,"description":""`, ""),
 		Entry("non-empty", `,"description":"internal mirror"`, "internal mirror"),
+		Entry("literal backslash-u0000 text", `,"description":"a\\u0000b"`, `a\u0000b`),
 	)
+
+	It("create over HTTP with an escaped NUL in the description is rejected", func() {
+		name := "http-nul-registry-" + uuid.NewString()[:8]
+		body := `{"name":"` + name + `","url":"https://registry.http.example.com","scopeType":"tenant","scopeId":"` + TestTenant + `","description":"a\u0000b"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/registries", strings.NewReader(body)).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+
+		api.NewRegistriesAPIController(registriesApiService).CreateRegistryIntegration(rec, req)
+
+		Expect(rec.Code).To(Equal(http.StatusBadRequest), rec.Body.String())
+		var apiErr api.Error
+		Expect(json.Unmarshal(rec.Body.Bytes(), &apiErr)).To(Succeed())
+		Expect(apiErr.Code).To(BeEquivalentTo(http.StatusBadRequest))
+		Expect(apiErr.Message).To(And(ContainSubstring("description"), ContainSubstring("NUL")))
+
+		stored, listErr := dao.ListRegistries(ctx)
+		Expect(listErr).To(BeNil())
+		for _, r := range stored {
+			if r.Name == name {
+				registryIds[r.ID.String()] = TestTenant
+			}
+			Expect(r.Name).NotTo(Equal(name), "rejected registry must not be persisted")
+		}
+	})
 
 	Context("update registry", func() {
 		var (
@@ -673,11 +699,14 @@ var _ = Describe("Registry presets", func() {
 		services.InitRegistriesPresets()
 		presets := presetRows()
 		Expect(presets).To(HaveLen(1), "exactly one preset after initialization")
-		preset := presets[0]
-		DeferCleanup(func() {
-			_ = dao.DeleteRegistry(ctx, preset.ID.String())
-		})
-		return preset
+		return presets[0]
+	}
+
+	storePreset := func(preset models.Registry) models.Registry {
+		Expect(dao.UpdateRegistry(ctx, &preset)).To(BeNil())
+		stored, apiErr := dao.GetRegistryById(ctx, preset.ID.String())
+		Expect(apiErr).To(BeNil())
+		return *stored
 	}
 
 	expectApiDescription := func(id string) {
@@ -685,35 +714,62 @@ var _ = Describe("Registry presets", func() {
 		Expect(err).To(BeNil())
 		Expect(res.Code).To(Equal(http.StatusOK))
 		Expect(res.Body.(api.RegistryIntegration).Description).To(Equal(presetDescription), "get")
+
+		res, err = services.NewRegistriesAPIService().ListRegistryIntegrations(ctx)
+		Expect(err).To(BeNil())
+		Expect(res.Code).To(Equal(http.StatusOK))
+		var listed *api.RegistryIntegration
+		for _, r := range res.Body.(api.RegistryIntegrationListResponse).Registries {
+			if r.Id == id {
+				listed = &r
+			}
+		}
+		Expect(listed).NotTo(BeNil(), "preset should be listed")
+		Expect(listed.Description).To(Equal(presetDescription), "list")
 	}
 
 	BeforeEach(func() {
 		ctx = SetContext(TestTenant, TestUser)
 		authorization.SetMock(&SimpleMockFactory{})
 		Expect(presetRows()).To(BeEmpty(), "preset must not exist before the scenario")
+		DeferCleanup(func() {
+			for _, preset := range presetRows() {
+				Expect(dao.DeleteRegistry(ctx, preset.ID.String())).To(BeNil())
+			}
+		})
 	})
 
-	It("fresh install stores the preset description", func() {
+	It("fresh install stores the preset description and version, and re-initialization leaves it alone", func() {
 		preset := initPresets()
-		Expect(preset.Description).To(HaveValue(Equal(presetDescription)), "stored model")
+		Expect(preset.Description).To(HaveValue(Equal(presetDescription)), "stored description")
+		Expect(preset.Version).To(HaveValue(Equal(presetVersion)), "stored version")
 		expectApiDescription(preset.ID.String())
+
+		// A current preset must not take the upgrade branch, which would reset this URL.
+		preset.Url = "https://untouched.example.com"
+		current := storePreset(preset)
+
+		again := initPresets()
+		Expect(again).To(Equal(current), "current preset row is unchanged")
 	})
 
-	It("upgrade restores the description of an outdated preset in place", func() {
-		preset := initPresets()
+	DescribeTable("upgrade restores an outdated preset in place",
+		func(oldVersion *string) {
+			preset := initPresets()
 
-		// Simulate a preset stored by an older release: no description, older version.
-		preset.Description = nil
-		preset.Version = convutils.Ref("0.9.0")
-		Expect(dao.UpdateRegistry(ctx, &preset)).To(BeNil())
-		outdated, apiErr := dao.GetRegistryById(ctx, preset.ID.String())
-		Expect(apiErr).To(BeNil())
-		Expect(outdated.Description).To(BeNil(), "precondition: description cleared")
+			preset.Description = nil
+			preset.Version = oldVersion
+			outdated := storePreset(preset)
+			Expect(outdated.Description).To(BeNil(), "precondition: description cleared")
+			Expect(outdated.Version).To(Equal(oldVersion), "precondition: old version stored")
 
-		upgraded := initPresets()
-		Expect(upgraded.ID).To(Equal(preset.ID), "preset is updated in place, not replaced")
-		Expect(upgraded.Description).To(HaveValue(Equal(presetDescription)), "description restored")
-		Expect(upgraded.Version).To(HaveValue(Equal(presetVersion)), "version is current")
-		expectApiDescription(upgraded.ID.String())
-	})
+			upgraded := initPresets()
+			Expect(upgraded.ID).To(Equal(preset.ID), "preset is updated in place, not replaced")
+			Expect(upgraded.Description).To(HaveValue(Equal(presetDescription)), "description restored")
+			Expect(upgraded.Version).To(HaveValue(Equal(presetVersion)), "version is current")
+			expectApiDescription(upgraded.ID.String())
+		},
+		Entry("legacy unversioned row", (*string)(nil)),
+		Entry("explicitly outdated row", convutils.Ref("0.9.0")),
+	)
 })

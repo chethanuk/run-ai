@@ -93,11 +93,18 @@ func apiToModelRegistryIntegration(ctx context.Context, request api.RegistryInte
 		description = &request.Description
 	}
 
+	// Version is internal: only presets (migrating) record it, so re-initialization can skip current rows.
+	var version *string
+	if migrating && request.Version != "" {
+		version = &request.Version
+	}
+
 	return &models.Registry{
 		ID:          uuid.New(),
 		Name:        request.Name,
 		Url:         request.Url,
 		Description: description,
+		Version:     version,
 		ScopeType:   string(request.ScopeType),
 		ScopeId:     request.ScopeId,
 		TenantId:    tenantId,
