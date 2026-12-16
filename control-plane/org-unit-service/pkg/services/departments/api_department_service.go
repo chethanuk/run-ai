@@ -616,8 +616,18 @@ func (s *DepartmentApiService) GetDepartmentsTelemetry(
 ) (api.ImplResponse, error) {
 	modelGroupBy, err := telemetry.GetModelGroupBy(groupBy, map[string][]string{"CLUSTER_ID": {"d.cluster_id"}})
 	if err != nil {
-		errResponse := services.HandleError(err, http.StatusBadRequest, fmt.Sprintf("groupBy %v invalid", groupBy))
-		return errResponse, nil
+		return telemetryBadRequest(err, fmt.Sprintf("groupBy %v invalid", groupBy)), nil
+	}
+	// Reject malformed ids here; an out-of-range departmentId would otherwise reach Postgres and fail as a 500.
+	if departmentId != "" {
+		if _, err := strconv.ParseInt(departmentId, 10, 64); err != nil {
+			return telemetryBadRequest(err, fmt.Sprintf("departmentId %v invalid", departmentId)), nil
+		}
+	}
+	if clusterId != "" {
+		if _, err := uuid.Parse(clusterId); err != nil {
+			return telemetryBadRequest(err, fmt.Sprintf("clusterId %v invalid", clusterId)), nil
+		}
 	}
 
 	tenantId, err := services.ParseTenantId(ctx)
@@ -634,8 +644,7 @@ func (s *DepartmentApiService) GetDepartmentsTelemetry(
 	timestamp := time.Now()
 	column, isAllocation, err := getTelemetryColumn(telemetryType)
 	if err != nil {
-		errResponse := services.HandleError(err, http.StatusBadRequest, fmt.Sprintf("telemetry type %v invalid", telemetryType))
-		return errResponse, nil
+		return telemetryBadRequest(err, fmt.Sprintf("telemetry type %v invalid", telemetryType)), nil
 	}
 	telemetryGroups, daoErr := dao.GetDepartmentResourcesTelemetry(ctx, column, isAllocation, *tenantId, permittedScopes, clusterId, nodepoolName, departmentId, modelGroupBy)
 	if daoErr != nil {
@@ -643,6 +652,12 @@ func (s *DepartmentApiService) GetDepartmentsTelemetry(
 		return errResponse, nil
 	}
 	return api.Response(http.StatusOK, services.TelemetryGroupsToApi(string(telemetryType), timestamp, *telemetryGroups, groupBy)), nil
+}
+
+// telemetryBadRequest builds a 400 without services.HandleError, whose error loader turns any error text
+// containing "record not found" into a 404; these errors echo caller input.
+func telemetryBadRequest(err error, message string) api.ImplResponse {
+	return services.HandleApiError(api.Error{Code: http.StatusBadRequest, Message: message, Details: err.Error()})
 }
 
 // getTelemetryColumn maps a telemetry type to its resources column and whether it is summed over child projects.

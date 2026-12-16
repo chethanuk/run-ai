@@ -32,10 +32,12 @@ import (
 // Fixtures (tenant A unless noted). Departments carry their own quota; allocation comes from child projects.
 //
 //	d1 cluster1: default gpu 8 cpu 10 mem 1 GB,   np2 gpu 4 cpu 5   mem 500 Mib  -> gpu 12, cpu 15, mem 1524.288 MB
-//	d2 cluster1: default gpu 2 cpu -  mem 100 MB, np2 gpu 1 cpu -   mem 100 MB   -> gpu 3,  cpu unlimited, mem 200 MB
-//	d3 cluster2: default gpu -1 cpu 1 mem 1 GB,   np2 gpu 2 cpu 1   mem 1 GB     -> gpu unlimited, cpu 2, mem 2000 MB
+//	d2 cluster1: default gpu 2 cpu -  mem 100 MB, np2 gpu 1 cpu -   mem 100 MB   -> gpu 3,  cpu NULL (unset), mem 200 MB
+//	d3 cluster2: default gpu -1 cpu -1 mem 1 GB,  np2 gpu 2 cpu 1   mem 1 GB     -> gpu unlimited, cpu unlimited, mem 2000 MB
 //	d4 cluster1: no resources, no projects
 //	tenant B dB on cluster1 (same cluster id): gpu 100+100, child pB
+//
+// Quota totals follow department_status_view: any NULL row -> NULL (""), else any -1 row -> -1, else the sum.
 //
 // Child allocation through getProjectStatusRequest(x): per project gpu 2x+3, cpu 1000*(2x+3), memory 100*(2x+3),
 // non-preemptible gpu 2x+5 (default pool x / x+1, np2 x+3 / x+4).
@@ -47,7 +49,7 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 	ctxB := SetContext(tenantB, TestUser)
 
 	// ids maps fixture keys used in table entries ("d1", "cluster1", ...) to real ids created in BeforeAll.
-	ids := map[string]string{"cluster1": uuid.New().String(), "cluster2": uuid.New().String()}
+	ids := map[string]string{"cluster1": uuid.New().String(), "cluster2": uuid.New().String(), "cluster3": uuid.New().String()}
 	resolve := func(key string) string {
 		if id, ok := ids[key]; ok {
 			return id
@@ -69,7 +71,7 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		if scopes == nil {
 			return ctx
 		}
-		resolved := &authorization_api.PermittedScopes{Tenants: scopes.Tenants}
+		resolved := &authorization_api.PermittedScopes{System: scopes.System, Tenants: scopes.Tenants}
 		for _, key := range scopes.Clusters {
 			resolved.Clusters = append(resolved.Clusters, resolve(key))
 		}
@@ -151,7 +153,28 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		ids[key] = response.Body.(api.Project).Id
 		response, err = projectApiService.UpdateProjectStatus(ctx, getProjectStatusRequest(allocation, ids[key], resolve(clusterKey)))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(response.Code).To(BeNumerically("<", 300), "%+v", response.Body)
+		Expect(response.Code).To(Equal(http.StatusOK), "%+v", response.Body)
+	}
+
+	// sqlExec runs a fixture-level statement, bypassing the services, and expects it to touch exactly rows rows.
+	sqlExec := func(rows int64, statement string, args ...any) {
+		result := runaidb.DB().Actual().Exec(statement, args...)
+		Expect(result.Error).NotTo(HaveOccurred())
+		Expect(result.RowsAffected).To(Equal(rows), statement)
+	}
+
+	deleteDepartment := func(ctx context.Context, key string) {
+		response, err := departmentApiService.DeleteDepartment(ctx, ids[key])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(response.Code).To(Equal(http.StatusNoContent), "%+v", response.Body)
+		delete(ids, key)
+	}
+
+	deleteProject := func(ctx context.Context, key string) {
+		response, err := projectApiService.DeleteProject(ctx, ids[key], "", false)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(response.Code).To(Equal(http.StatusNoContent), "%+v", response.Body)
+		delete(ids, key)
 	}
 
 	BeforeAll(func() {
@@ -178,7 +201,7 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			pool(nodePool2Id, nodePool2Name, 1, nil, 100, api.UNITS_MB),
 		})
 		createDepartment(ctxA, "d3", "cluster2", []api.ResourcesNullable{
-			pool(defaultNodePoolId, defaultNodePoolName, -1, ptr.To(1.0), 1, api.UNITS_GB),
+			pool(defaultNodePoolId, defaultNodePoolName, -1, ptr.To(-1.0), 1, api.UNITS_GB),
 			pool(nodePool2Id, nodePool2Name, 2, ptr.To(1.0), 1, api.UNITS_GB),
 		})
 		createDepartment(ctxA, "d4", "cluster1", []api.ResourcesNullable{})
@@ -204,17 +227,14 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			{ctxA, "p1a", true}, {ctxA, "p1b", true}, {ctxA, "p2a", true}, {ctxA, "p3a", true}, {ctxB, "pB", true},
 			{ctxA, "d1", false}, {ctxA, "d2", false}, {ctxA, "d3", false}, {ctxA, "d4", false}, {ctxB, "dB", false},
 		} {
-			id, ok := ids[orgUnit.key]
-			if !ok {
+			if _, ok := ids[orgUnit.key]; !ok {
 				continue
 			}
-			var err error
 			if orgUnit.isProject {
-				_, err = projectApiService.DeleteProject(orgUnit.ctx, id, "", false)
+				deleteProject(orgUnit.ctx, orgUnit.key)
 			} else {
-				_, err = departmentApiService.DeleteDepartment(orgUnit.ctx, id)
+				deleteDepartment(orgUnit.ctx, orgUnit.key)
 			}
-			Expect(err).NotTo(HaveOccurred())
 		}
 	})
 
@@ -224,14 +244,20 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		},
 		Entry("GPU, no filters: unlimited d3 wins", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{}, map[string]string{"": "-1"}),
 		Entry("GPU, cluster1: finite sum of d1 and d2", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "15.00"}),
+		Entry("GPU, cluster2: finite and unlimited rows give unlimited", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster2"}, map[string]string{"": "-1"}),
 		Entry("GPU, grouped by cluster", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{groupBy: []string{"CLUSTER_ID"}},
 			map[string]string{"cluster1": "15.00", "cluster2": "-1"}),
 		Entry("GPU, np2 on cluster1 only", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1", nodepoolName: nodePool2Name}, map[string]string{"": "5.00"}),
 		Entry("GPU, np2 across clusters: same pool name in both", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{nodepoolName: nodePool2Name}, map[string]string{"": "7.00"}),
 		Entry("GPU, d1", api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "12.00"}),
-		Entry("CPU, cluster1: d2 has no CPU quota so the total is unlimited", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "-1"}),
-		Entry("CPU, d1", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "15.000"}),
-		Entry("CPU, cluster2", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster2"}, map[string]string{"": "2.000"}),
+		Entry("CPU, d2: unset quota is NULL, not unlimited", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{departmentId: "d2"}, map[string]string{"": ""}),
+		Entry("CPU, cluster1: finite d1 and unset d2 give NULL", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": ""}),
+		Entry("CPU, d1: finite", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "15.000"}),
+		Entry("CPU, cluster2: unlimited and finite rows give unlimited", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster2"}, map[string]string{"": "-1"}),
+		Entry("CPU, np2 on cluster2: finite row only", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster2", nodepoolName: nodePool2Name}, map[string]string{"": "1.000"}),
+		Entry("CPU, no filters: NULL wins over unlimited", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{}, map[string]string{"": ""}),
+		Entry("CPU, grouped by cluster", api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{groupBy: []string{"CLUSTER_ID"}},
+			map[string]string{"cluster1": "", "cluster2": "-1"}),
 		Entry("memory, d1: 1 GB + 500 Mib in MB", api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{departmentId: "d1"}, map[string]string{"": "1524.288"}),
 		Entry("memory, d2: MB unchanged", api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{departmentId: "d2"}, map[string]string{"": "200.000"}),
 		Entry("memory, grouped by cluster", api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{groupBy: []string{"CLUSTER_ID"}},
@@ -299,14 +325,17 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 			expectTelemetry(ctx, api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{}, map[string]string{"": cpuQuota})
 			expectTelemetry(ctx, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{}, map[string]string{"": gpuAllocation})
 		},
-		Entry("no scopes: tenant A only", "A", nil, "-1", "-1", "26.000"),
-		Entry("tenant scope: same as no scopes", "A", &authorization_api.PermittedScopes{Tenants: []string{tenantA}}, "-1", "-1", "26.000"),
+		Entry("no scopes: tenant A only", "A", nil, "-1", "", "26.000"),
+		Entry("tenant scope: same as no scopes", "A", &authorization_api.PermittedScopes{Tenants: []string{tenantA}}, "-1", "", "26.000"),
 		Entry("department scope", "A", &authorization_api.PermittedScopes{Departments: []string{"d1"}}, "12.00", "15.000", "12.000"),
-		Entry("cluster scope", "A", &authorization_api.PermittedScopes{Clusters: []string{"cluster2"}}, "-1", "2.000", "11.000"),
-		Entry("department and cluster scopes: union, counted once", "A",
-			&authorization_api.PermittedScopes{Departments: []string{"d1"}, Clusters: []string{"cluster2"}}, "-1", "17.000", "23.000"),
+		Entry("cluster scope", "A", &authorization_api.PermittedScopes{Clusters: []string{"cluster2"}}, "-1", "-1", "11.000"),
+		Entry("disjoint department and cluster scopes: union", "A",
+			&authorization_api.PermittedScopes{Departments: []string{"d1"}, Clusters: []string{"cluster2"}}, "-1", "-1", "23.000"),
+		Entry("overlapping department and cluster scopes: d1 counted once", "A",
+			&authorization_api.PermittedScopes{Departments: []string{"d1"}, Clusters: []string{"cluster1"}}, "15.00", "", "15.000"),
 		Entry("project-only scope sees no department", "A", &authorization_api.PermittedScopes{Projects: []string{"p1a"}}, "", "", ""),
 		Entry("empty scopes", "A", &authorization_api.PermittedScopes{}, "", "", ""),
+		Entry("system-only scope does not widen to the tenant", "A", &authorization_api.PermittedScopes{System: ptr.To(true)}, "", "", ""),
 		Entry("tenant B sees only its own department", "B", nil, "200.00", "200.000", "103.000"),
 	)
 
@@ -329,6 +358,15 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		Entry("unknown telemetryType", "telemetryType=BOGUS", http.StatusBadRequest),
 		Entry("internal-only telemetryType", "telemetryType=PROJECTS_COUNT", http.StatusBadRequest),
 		Entry("project groupBy", "telemetryType=GPU_QUOTA&groupBy=ProjectId", http.StatusBadRequest),
+		Entry("non-numeric departmentId", "telemetryType=GPU_QUOTA&departmentId=abc", http.StatusBadRequest),
+		Entry("departmentId overflowing bigint", "telemetryType=GPU_QUOTA&departmentId=9223372036854775808", http.StatusBadRequest),
+		Entry("clusterId that is not a UUID", "telemetryType=GPU_QUOTA&clusterId=not-a-uuid", http.StatusBadRequest),
+		// The shared error loader maps any error text containing "record not found" to 404; user input must not reach it.
+		Entry("telemetryType echoing a not-found phrase", "telemetryType=record%20not%20found", http.StatusBadRequest),
+		Entry("groupBy echoing a not-found phrase", "telemetryType=GPU_QUOTA&groupBy=record%20not%20found", http.StatusBadRequest),
+		Entry("departmentId echoing a not-found phrase", "telemetryType=GPU_QUOTA&departmentId=record%20not%20found", http.StatusBadRequest),
+		Entry("clusterId echoing a not-found phrase", "telemetryType=GPU_QUOTA&clusterId=record%20not%20found", http.StatusBadRequest),
+		Entry("valid departmentId and clusterId", "telemetryType=GPU_QUOTA&departmentId=1&clusterId="+uuid.New().String(), http.StatusOK),
 		Entry("too many groups", "telemetryType=GPU_QUOTA&groupBy=CLUSTER_ID,CLUSTER_ID,CLUSTER_ID", http.StatusBadRequest),
 		Entry("empty groupBy", "telemetryType=GPU_QUOTA&groupBy=", http.StatusOK),
 		Entry("grouped by cluster", "telemetryType=GPU_ALLOCATION&groupBy=CLUSTER_ID", http.StatusOK),
@@ -349,34 +387,63 @@ var _ = Describe("Department telemetry", Ordered, ContinueOnFailure, func() {
 		}
 	})
 
-	// Lifecycle specs run last because they delete fixtures.
+	// The specs below change fixture rows directly and restore them with DeferCleanup, so they are order-independent.
+	softDelete := func(table, key string) {
+		sqlExec(1, "UPDATE "+table+" SET deleted_at = NOW() WHERE id = ?", ids[key])
+		DeferCleanup(sqlExec, int64(1), "UPDATE "+table+" SET deleted_at = NULL WHERE id = ?", ids[key])
+	}
+
 	It("drops a deleted project's allocation and keeps the department quota", func() {
-		deleteResponse, err := projectApiService.DeleteProject(ctxA, ids["p1b"], "", false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(deleteResponse.Code).To(Equal(http.StatusNoContent))
-		delete(ids, "p1b")
+		softDelete("project", "p1b")
 		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "5.000"})
 		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "12.00"})
 	})
 
-	It("ignores a deleted resources row", func() {
-		Expect(runaidb.DB().Actual().Exec(
-			`UPDATE resources SET deleted_at = NOW() WHERE node_pool_name = ? AND org_unit_data_id = (SELECT org_unit_data_id FROM project WHERE id = ?)`,
-			nodePool2Name, ids["p1a"]).Error).To(Succeed())
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "1.000"})
-	})
-
 	It("drops a deleted department's quota and allocation", func() {
-		deleteResponse, err := projectApiService.DeleteProject(ctxA, ids["p2a"], "", false)
-		Expect(err).NotTo(HaveOccurred())
-		Expect(deleteResponse.Code).To(Equal(http.StatusNoContent))
-		delete(ids, "p2a")
-		deleteResponse, err = departmentApiService.DeleteDepartment(ctxA, ids["d2"])
-		Expect(err).NotTo(HaveOccurred())
-		Expect(deleteResponse.Code).To(Equal(http.StatusNoContent))
-		delete(ids, "d2")
+		softDelete("department", "d2")
 		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "12.00"})
 		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_CPU_QUOTA, query{clusterId: "cluster1"}, map[string]string{"": "15.000"})
-		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{clusterId: "cluster1"}, map[string]string{"": "1.000"})
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{clusterId: "cluster1"}, map[string]string{"": "12.000"})
+	})
+
+	It("ignores deleted resources rows", func() {
+		for _, table := range []string{"project", "department"} {
+			statement := fmt.Sprintf(`UPDATE resources SET deleted_at = %%s WHERE node_pool_name = ? AND org_unit_data_id = (SELECT org_unit_data_id FROM %s WHERE id = ?)`, table)
+			key := map[string]string{"project": "p1a", "department": "d1"}[table]
+			sqlExec(1, fmt.Sprintf(statement, "NOW()"), nodePool2Name, ids[key])
+			DeferCleanup(sqlExec, int64(1), fmt.Sprintf(statement, "NULL"), nodePool2Name, ids[key])
+		}
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "8.000"})
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_QUOTA, query{departmentId: "d1"}, map[string]string{"": "8.00"})
+	})
+
+	It("adds a new project's allocation and drops it after API deletion", func() {
+		createProject(ctxA, "p1c", "d1", "cluster1", 3)
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "21.000"})
+		deleteProject(ctxA, "p1c")
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12.000"})
+	})
+
+	It("counts only children in the department's tenant and cluster", func() {
+		// parent_id is only a foreign key; nothing in the schema stops a project row from naming a parent in another tenant or cluster.
+		for _, key := range []string{"pB", "p3a"} {
+			parentKey := map[string]string{"pB": "dB", "p3a": "d3"}[key]
+			sqlExec(1, "UPDATE project SET parent_id = ? WHERE id = ?", ids["d1"], ids[key])
+			DeferCleanup(sqlExec, int64(1), "UPDATE project SET parent_id = ? WHERE id = ?", ids[parentKey], ids[key])
+		}
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{departmentId: "d1"}, map[string]string{"": "12.000"})
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION, query{groupBy: []string{"CLUSTER_ID"}},
+			map[string]string{"cluster1": "15.000"})
+	})
+
+	It("rounds memory quota per department like department_status_view", func() {
+		for _, key := range []string{"r1", "r2"} {
+			createDepartment(ctxA, key, "cluster3", []api.ResourcesNullable{
+				pool(defaultNodePoolId, defaultNodePoolName, 1, ptr.To(1.0), 1, api.UNITS_MIB),
+			})
+			DeferCleanup(deleteDepartment, ctxA, key)
+		}
+		// Each department is 1.048576 MB, rounded to 1.049; summing before rounding would give 2.097.
+		expectTelemetry(ctxA, api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA, query{clusterId: "cluster3"}, map[string]string{"": "2.098"})
 	})
 })
