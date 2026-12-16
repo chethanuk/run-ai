@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dsx-ai-factory/run-ai/control-plane/catalog-service/internal/generated/pkg/api"
@@ -80,6 +81,11 @@ func apiToModelRegistryIntegration(ctx context.Context, request api.RegistryInte
 
 	if request.ScopeType == api.SCOPETYPE_TENANT && tenantId != nil {
 		request.ScopeId = *tenantId
+	}
+
+	// Postgres text columns reject NUL bytes, which would otherwise surface as a 500.
+	if strings.IndexByte(request.Description, 0) >= 0 {
+		return nil, errors.New("description must not contain NUL characters")
 	}
 
 	var description *string
