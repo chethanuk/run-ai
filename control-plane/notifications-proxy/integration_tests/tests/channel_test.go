@@ -138,14 +138,35 @@ func TestDeleteChannel_NotExist(t *testing.T) {
 	ctx := context.WithValue(context.Background(), runaictx.CfTenantId, tenantIdWithSystemScope)
 	ctx = context.WithValue(ctx, runaictx.CfSubjectID, tenantIdWithSystemScope)
 
-	for _, channelId := range []string{"runai-email", "slack-1"} {
-		t.Run(channelId, func(t *testing.T) {
-			_, res, err := client.NotificationChannelsAPI.GetNotificationChannel(ctx, channelId).Execute()
-			require.Error(t, err)
-			require.Equal(t, http.StatusNotFound, res.StatusCode)
+	emailConf := openapi.NewNotificationChannelConfigWithDefaults()
+	emailConf.SetUseAttachments(true)
+	slackConf := openapi.NewNotificationChannelConfigWithDefaults()
+	slackConf.SetApiToken("xoxb-1234567890")
 
-			response, err := client.NotificationChannelsAPI.DeleteNotificationChannel(ctx, channelId).Execute()
+	// Channel IDs are derived by the server from type and tenant, so the test cannot pick a
+	// unique name; it creates and deletes its own channel instead of relying on prior state.
+	tests := []struct {
+		channelType openapi.NotificationChannelType
+		channelId   string
+		conf        *openapi.NotificationChannelConfig
+	}{
+		{channelType: "email", channelId: "runai-email", conf: emailConf},
+		{channelType: "slack", channelId: "slack-" + tenantIdWithSystemScope, conf: slackConf},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.channelType), func(t *testing.T) {
+			response, err := client.NotificationChannelsAPI.CreateNotificationChannel(ctx).NotificationChannel(openapi.NotificationChannel{
+				Type:   tt.channelType,
+				Config: *tt.conf,
+			}).Execute()
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, response.StatusCode)
+
+			deleteChannel(t, ctx, tt.channelId)
+
+			response, err = client.NotificationChannelsAPI.DeleteNotificationChannel(ctx, tt.channelId).Execute()
 			require.Error(t, err)
+			require.NotNil(t, response, "expected an HTTP response for delete of missing channel")
 			require.Equal(t, http.StatusNotFound, response.StatusCode)
 
 			var body openapi.Error
