@@ -7,13 +7,19 @@ package test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"time"
 
 	"github.com/dsx-ai-factory/run-ai/control-plane/catalog-service/internal/generated/pkg/api"
+	"github.com/dsx-ai-factory/run-ai/control-plane/catalog-service/pkg/constants"
 	"github.com/dsx-ai-factory/run-ai/control-plane/catalog-service/pkg/database/dao"
+	"github.com/dsx-ai-factory/run-ai/control-plane/catalog-service/pkg/database/models"
 	"github.com/dsx-ai-factory/run-ai/control-plane/catalog-service/pkg/services"
 	"github.com/dsx-ai-factory/run-ai/control-plane/workloads-and-policies/clients/authorization"
+	"github.com/dsx-ai-factory/run-ai/runai-application-packages/convutils"
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/runaictx"
 	"github.com/google/uuid"
 	. "github.com/onsi/ginkgo/v2"
@@ -99,6 +105,24 @@ var _ = Describe("Registries API tests", Ordered, func() {
 			res, err = registriesApiService.CreateRegistryIntegration(ctx, request)
 			Expect(err).To(BeNil())
 			Expect(res.Code).To(Equal(http.StatusBadRequest))
+		})
+
+		It("create with a NUL byte in the description is rejected", func() {
+			request.Name = "nul-desc-registry-" + uuid.NewString()[:8]
+			request.Description = "mirror\x00for CI"
+
+			res, err := registriesApiService.CreateRegistryIntegration(ctx, request)
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusBadRequest))
+
+			stored, apiErr := dao.ListRegistries(ctx)
+			Expect(apiErr).To(BeNil())
+			for _, r := range stored {
+				if r.Name == request.Name {
+					registryIds[r.ID.String()] = TestTenant
+				}
+				Expect(r.Name).NotTo(Equal(request.Name), "rejected registry must not be persisted")
+			}
 		})
 
 		It("create with conflict: multiple registries with same name", func() {
@@ -263,6 +287,132 @@ var _ = Describe("Registries API tests", Ordered, func() {
 				Expect(foundIds[id]).To(BeFalse(), "Registry %s should NOT be in the list for different tenant", id)
 			}
 		})
+	})
+
+	DescribeTable("description persists through create, get, list and rename",
+		func(description string) {
+			request := api.RegistryIntegrationCreationRequest{
+				Name:        "desc-registry-" + uuid.NewString()[:8],
+				Url:         "https://registry.desc.example.com",
+				ScopeType:   api.SCOPETYPE_TENANT,
+				ScopeId:     TestTenant,
+				Description: description,
+			}
+
+			res, err := registriesApiService.CreateRegistryIntegration(ctx, request)
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusOK))
+			created := res.Body.(api.RegistryIntegration)
+			registryIds[created.Id] = TestTenant
+			Expect(created.Description).To(Equal(description), "create response")
+
+			// Empty descriptions are omitted from the JSON response, like helm repos.
+			body, jsonErr := json.Marshal(created)
+			Expect(jsonErr).NotTo(HaveOccurred())
+			var fields map[string]any
+			Expect(json.Unmarshal(body, &fields)).To(Succeed())
+			if description == "" {
+				Expect(fields).NotTo(HaveKey("description"), "json response")
+			} else {
+				Expect(fields).To(HaveKeyWithValue("description", description), "json response")
+			}
+
+			stored, apiErr := dao.GetRegistryById(ctx, created.Id)
+			Expect(apiErr).To(BeNil())
+			if description == "" {
+				Expect(stored.Description).To(BeNil(), "stored model")
+			} else {
+				Expect(stored.Description).To(HaveValue(Equal(description)), "stored model")
+			}
+
+			res, err = registriesApiService.GetRegistryIntegrationById(ctx, created.Id)
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusOK))
+			Expect(res.Body.(api.RegistryIntegration).Description).To(Equal(description), "get")
+
+			res, err = registriesApiService.ListRegistryIntegrations(ctx)
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusOK))
+			var listed *api.RegistryIntegration
+			for _, r := range res.Body.(api.RegistryIntegrationListResponse).Registries {
+				if r.Id == created.Id {
+					listed = &r
+				}
+			}
+			Expect(listed).NotTo(BeNil(), "created registry should be listed")
+			Expect(listed.Description).To(Equal(description), "list")
+
+			res, err = registriesApiService.UpdateRegistryIntegration(ctx, created.Id, api.RegistryIntegrationUpdateRequest{Name: request.Name + "-renamed"})
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusOK))
+			Expect(res.Body.(api.RegistryIntegration).Description).To(Equal(description), "rename response")
+
+			res, err = registriesApiService.GetRegistryIntegrationById(ctx, created.Id)
+			Expect(err).To(BeNil())
+			Expect(res.Code).To(Equal(http.StatusOK))
+			reloaded := res.Body.(api.RegistryIntegration)
+			Expect(reloaded.Name).To(Equal(request.Name+"-renamed"), "get after rename")
+			Expect(reloaded.Description).To(Equal(description), "get after rename")
+		},
+		Entry("with description", "internal mirror for CI images"),
+		Entry("without description", ""),
+	)
+
+	DescribeTable("create over HTTP returns the description as sent",
+		func(descriptionField string, wantDescription string) {
+			name := "http-desc-registry-" + uuid.NewString()[:8]
+			body := `{"name":"` + name + `","url":"https://registry.http.example.com","scopeType":"tenant","scopeId":"` + TestTenant + `"` + descriptionField + `}`
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/registries", strings.NewReader(body)).WithContext(ctx)
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+
+			api.NewRegistriesAPIController(registriesApiService).CreateRegistryIntegration(rec, req)
+
+			Expect(rec.Code).To(Equal(http.StatusOK), rec.Body.String())
+			var fields map[string]any
+			Expect(json.Unmarshal(rec.Body.Bytes(), &fields)).To(Succeed())
+			registryIds[fields["id"].(string)] = TestTenant
+			// Version is internal to presets: a tenant-supplied value is neither stored nor echoed.
+			Expect(fields).NotTo(HaveKey("version"))
+			stored, apiErr := dao.GetRegistryById(ctx, fields["id"].(string))
+			Expect(apiErr).To(BeNil())
+			Expect(stored.Version).To(BeNil(), "stored version")
+			if wantDescription == "" {
+				Expect(fields).NotTo(HaveKey("description"))
+			} else {
+				Expect(fields).To(HaveKeyWithValue("description", wantDescription))
+			}
+		},
+		Entry("omitted", "", ""),
+		Entry("empty", `,"description":""`, ""),
+		Entry("non-empty", `,"description":"internal mirror"`, "internal mirror"),
+		Entry("literal backslash-u0000 text", `,"description":"a\\u0000b"`, `a\u0000b`),
+		Entry("tenant-supplied version is ignored", `,"version":"9.9.9"`, ""),
+	)
+
+	It("create over HTTP with an escaped NUL in the description is rejected", func() {
+		name := "http-nul-registry-" + uuid.NewString()[:8]
+		body := `{"name":"` + name + `","url":"https://registry.http.example.com","scopeType":"tenant","scopeId":"` + TestTenant + `","description":"a\u0000b"}`
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/registries", strings.NewReader(body)).WithContext(ctx)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+
+		api.NewRegistriesAPIController(registriesApiService).CreateRegistryIntegration(rec, req)
+
+		Expect(rec.Code).To(Equal(http.StatusBadRequest), rec.Body.String())
+		var apiErr api.Error
+		Expect(json.Unmarshal(rec.Body.Bytes(), &apiErr)).To(Succeed())
+		Expect(apiErr.Code).To(BeEquivalentTo(http.StatusBadRequest))
+		Expect(apiErr.Message).To(And(ContainSubstring("description"), ContainSubstring("NUL")))
+
+		stored, listErr := dao.ListRegistries(ctx)
+		Expect(listErr).To(BeNil())
+		for _, r := range stored {
+			if r.Name == name {
+				registryIds[r.ID.String()] = TestTenant
+			}
+			Expect(r.Name).NotTo(Equal(name), "rejected registry must not be persisted")
+		}
 	})
 
 	Context("update registry", func() {
@@ -530,3 +680,104 @@ func validateRegistry(actual api.RegistryIntegration, requested api.RegistryInte
 	Expect(actual.CreatedBy).To(Equal(TestUser), "CreatedBy")
 	Expect(actual.UpdatedBy).To(Equal(TestUser), "UpdatedBy")
 }
+
+var _ = Describe("Registry presets", func() {
+	const (
+		presetDescription = "NVIDIA GPU Cloud Registry"
+		presetVersion     = "1.0.0"
+	)
+	var ctx context.Context
+
+	// presetRows returns every stored system registry with the NGC preset name, so duplicates are visible.
+	presetRows := func() []models.Registry {
+		rows, apiErr := dao.ListRegistries(ctx)
+		Expect(apiErr).To(BeNil())
+		var presets []models.Registry
+		for _, r := range rows {
+			if r.ScopeType == string(api.SCOPETYPE_SYSTEM) && r.Name == constants.InternalNgcIntegrationName {
+				presets = append(presets, r)
+			}
+		}
+		return presets
+	}
+
+	initPresets := func() models.Registry {
+		services.InitRegistriesPresets()
+		presets := presetRows()
+		Expect(presets).To(HaveLen(1), "exactly one preset after initialization")
+		return presets[0]
+	}
+
+	storePreset := func(preset models.Registry) models.Registry {
+		Expect(dao.UpdateRegistry(ctx, &preset)).To(BeNil())
+		stored, apiErr := dao.GetRegistryById(ctx, preset.ID.String())
+		Expect(apiErr).To(BeNil())
+		return *stored
+	}
+
+	expectApiDescription := func(id string) {
+		res, err := services.NewRegistriesAPIService().GetRegistryIntegrationById(ctx, id)
+		Expect(err).To(BeNil())
+		Expect(res.Code).To(Equal(http.StatusOK))
+		Expect(res.Body.(api.RegistryIntegration).Description).To(Equal(presetDescription), "get")
+
+		res, err = services.NewRegistriesAPIService().ListRegistryIntegrations(ctx)
+		Expect(err).To(BeNil())
+		Expect(res.Code).To(Equal(http.StatusOK))
+		var listed *api.RegistryIntegration
+		for _, r := range res.Body.(api.RegistryIntegrationListResponse).Registries {
+			if r.Id == id {
+				listed = &r
+			}
+		}
+		Expect(listed).NotTo(BeNil(), "preset should be listed")
+		Expect(listed.Description).To(Equal(presetDescription), "list")
+	}
+
+	BeforeEach(func() {
+		ctx = SetContext(TestTenant, TestUser)
+		authorization.SetMock(&SimpleMockFactory{})
+		Expect(presetRows()).To(BeEmpty(), "preset must not exist before the scenario")
+		DeferCleanup(func() {
+			for _, preset := range presetRows() {
+				Expect(dao.DeleteRegistry(ctx, preset.ID.String())).To(BeNil())
+			}
+		})
+	})
+
+	It("fresh install stores the preset description and version, and re-initialization leaves it alone", func() {
+		preset := initPresets()
+		Expect(preset.Description).To(HaveValue(Equal(presetDescription)), "stored description")
+		Expect(preset.Version).To(HaveValue(Equal(presetVersion)), "stored version")
+		expectApiDescription(preset.ID.String())
+
+		// A current preset must not take the upgrade branch, which would reset this URL.
+		preset.Url = "https://untouched.example.com"
+		current := storePreset(preset)
+		Expect(current.Url).To(Equal("https://untouched.example.com"), "precondition: sentinel URL stored")
+
+		again := initPresets()
+		Expect(again).To(Equal(current), "current preset row is unchanged")
+	})
+
+	DescribeTable("upgrade restores an outdated preset in place",
+		func(oldVersion *string, oldDescription *string) {
+			preset := initPresets()
+
+			preset.Description = oldDescription
+			preset.Version = oldVersion
+			outdated := storePreset(preset)
+			Expect(outdated.Description).To(Equal(oldDescription), "precondition: old description stored")
+			Expect(outdated.Version).To(Equal(oldVersion), "precondition: old version stored")
+
+			upgraded := initPresets()
+			Expect(upgraded.ID).To(Equal(preset.ID), "preset is updated in place, not replaced")
+			Expect(upgraded.Description).To(HaveValue(Equal(presetDescription)), "description restored")
+			Expect(upgraded.Version).To(HaveValue(Equal(presetVersion)), "version is current")
+			expectApiDescription(upgraded.ID.String())
+		},
+		Entry("legacy unversioned row", (*string)(nil), (*string)(nil)),
+		Entry("explicitly outdated row", convutils.Ref("0.9.0"), (*string)(nil)),
+		Entry("outdated row with an obsolete description", convutils.Ref("0.9.0"), convutils.Ref("obsolete description")),
+	)
+})
