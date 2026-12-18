@@ -1820,7 +1820,9 @@
           "action": "read"
         },
         "x-service": "org-unit-service",
-        "x-test-coverage": "not-applicable",
+        "x-test-coverage": [
+          "control-plane/org-unit-service/pkg/test/department_telemetry_test.go"
+        ],
         "tags": [
           "Departments"
         ],
@@ -1860,6 +1862,9 @@
           },
           "403": {
             "$ref": "#/components/responses/403Forbidden"
+          },
+          "500": {
+            "$ref": "#/components/responses/500InternalServerError"
           },
           "503": {
             "$ref": "#/components/responses/503ServiceUnavailable"
