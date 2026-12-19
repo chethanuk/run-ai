@@ -10,6 +10,7 @@ package tests
 
 import (
 	"context"
+	"encoding/json"
 	"github.com/mitchellh/mapstructure"
 	"io"
 	"net/http"
@@ -131,6 +132,49 @@ func TestGetChannel_NotExist(t *testing.T) {
 	require.Error(t, err)
 	require.Equal(t, http.StatusNotFound, res.StatusCode)
 	require.Nil(t, conf)
+}
+
+func TestDeleteChannel_NotExist(t *testing.T) {
+	ctx := context.WithValue(context.Background(), runaictx.CfTenantId, tenantIdWithSystemScope)
+	ctx = context.WithValue(ctx, runaictx.CfSubjectID, tenantIdWithSystemScope)
+
+	emailConf := openapi.NewNotificationChannelConfigWithDefaults()
+	emailConf.SetUseAttachments(true)
+	slackConf := openapi.NewNotificationChannelConfigWithDefaults()
+	slackConf.SetApiToken("xoxb-1234567890")
+
+	// Channel IDs are derived by the server from type and tenant, so the test cannot pick a
+	// unique name; it creates and deletes its own channel instead of relying on prior state.
+	tests := []struct {
+		channelType openapi.NotificationChannelType
+		channelId   string
+		conf        *openapi.NotificationChannelConfig
+	}{
+		{channelType: "email", channelId: "runai-email", conf: emailConf},
+		{channelType: "slack", channelId: "slack-" + tenantIdWithSystemScope, conf: slackConf},
+	}
+	for _, tt := range tests {
+		t.Run(string(tt.channelType), func(t *testing.T) {
+			response, err := client.NotificationChannelsAPI.CreateNotificationChannel(ctx).NotificationChannel(openapi.NotificationChannel{
+				Type:   tt.channelType,
+				Config: *tt.conf,
+			}).Execute()
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, response.StatusCode)
+
+			deleteChannel(t, ctx, tt.channelId)
+
+			response, err = client.NotificationChannelsAPI.DeleteNotificationChannel(ctx, tt.channelId).Execute()
+			require.Error(t, err)
+			require.NotNil(t, response, "expected an HTTP response for delete of missing channel")
+			require.Equal(t, http.StatusNotFound, response.StatusCode)
+
+			var body openapi.Error
+			require.NoError(t, json.NewDecoder(response.Body).Decode(&body))
+			require.Equal(t, int32(http.StatusNotFound), body.Code)
+			require.Equal(t, "channel not found", body.Message)
+		})
+	}
 }
 
 func TestGetAllChannel_GetDefaultChannelFromConfig(t *testing.T) {
