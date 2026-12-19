@@ -20,6 +20,9 @@ const (
 	WorkloadsCategory    = "workloads"
 )
 
+// ErrEnabledRequired is returned when a yamlSubmission update omits enabled; callers map it to 400.
+var ErrEnabledRequired = errors.New("enabled is required")
+
 type SettingsManager struct {
 }
 
@@ -51,7 +54,7 @@ func (s *SettingsManager) UpdateSettingByKey(ctx context.Context, key api.Worklo
 			}
 			return setting_pkg.Update[*YamlSubmission](tenantID, settingValue).UpdatedByUser().Execute()
 		}
-		return errors.New("enabled is required")
+		return ErrEnabledRequired
 	default:
 		return nil
 	}
