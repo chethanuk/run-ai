@@ -9,6 +9,8 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/argoproj/argo-workflows/v4/pkg/apis/workflow"
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -93,11 +95,17 @@ func NewWorkflowComposer(workloadType string, workloadName string, projectName s
 	}
 }
 
+func (wc *WorkflowComposer) WithClusterStorageConfig(config composer.ClusterStorageConfig) *WorkflowComposer {
+	wc.fc.WithClusterStorageConfig(config)
+	return wc
+}
+
 // Compose translates the workflow spec into an Argo Workflow. Each task becomes a container template, a group of several
-// tasks also becomes a DAG template of its tasks, and the workflow's main DAG runs the groups by their dependencies.
+// tasks also becomes a DAG template of its tasks, and the workflow's main DAG runs the groups by their dependencies,
+// after the resource tasks that create the PodGroup and the Service of each group of several tasks.
 func (wc *WorkflowComposer) Compose(src *workloadsApi.WorkflowSpecSpec, target *WorkflowTarget) func() *workloadsApi.Error {
 	return func() *workloadsApi.Error {
-		if validationErr := validateWorkflowSpec(src); validationErr != nil {
+		if validationErr := validateWorkflowSpec(wc.fc.WorkloadName, src); validationErr != nil {
 			return validationErr
 		}
 
@@ -172,12 +180,42 @@ func (wc *WorkflowComposer) composeTemplates(src *workloadsApi.WorkflowSpecSpec,
 			if len(tasksTemplates) == 1 {
 				groupTask.Template = tasksTemplates[0].Name
 			} else {
+				resourcesTemplates := make([]wfv1.Template, 2)
+				runner.Batch(
+					wc.composeGroupPodGroup(src, group, &target.Workflow, &resourcesTemplates[0]),
+					wc.composeGroupService(group, &target.Workflow, &resourcesTemplates[1]),
+				)
+				if err := runner.Error(); err != nil {
+					return err
+				}
+				// The resource tasks are in the main DAG rather than in the group's DAG, since a retry of the group runs
+				// its DAG again, and creating an object that exists fails. They wait for the group's dependencies, so that
+				// the PodGroup is created right before its pods: KRM's pod-group-assigner retries a PodGroup without pods
+				// as an error. The group keeps its own dependencies, which its progress lists.
+				dependencies := groupTask.Dependencies
+				groupTask.Dependencies = slices.Clone(dependencies)
+				for _, resourceTemplate := range resourcesTemplates {
+					main.DAG.Tasks = append(main.DAG.Tasks, wfv1.DAGTask{
+						Name:         resourceTemplate.Name,
+						Template:     resourceTemplate.Name,
+						Dependencies: dependencies,
+					})
+					groupTask.Dependencies = append(groupTask.Dependencies, resourceTemplate.Name)
+				}
+				groupsTemplates = append(groupsTemplates, resourcesTemplates...)
+
 				groupTemplate := wfv1.Template{Name: groupTemplatePrefix + groupName(group), DAG: &wfv1.DAGTemplate{}}
 				for taskIndex := range group.Tasks {
-					groupTemplate.DAG.Tasks = append(groupTemplate.DAG.Tasks, wfv1.DAGTask{
-						Name:     taskName(group, &group.Tasks[taskIndex]),
+					task := &group.Tasks[taskIndex]
+					dagTask := wfv1.DAGTask{
+						Name:     taskName(group, task),
 						Template: tasksTemplates[taskIndex].Name,
-					})
+					}
+					// The group ends with its leader's result, whatever the results of its other tasks.
+					if followsLeader(group, task) {
+						dagTask.ContinueOn = &wfv1.ContinueOn{Failed: true, Error: true}
+					}
+					groupTemplate.DAG.Tasks = append(groupTemplate.DAG.Tasks, dagTask)
 				}
 				groupTask.Template = groupTemplate.Name
 				groupsTemplates = append(groupsTemplates, groupTemplate)
@@ -210,6 +248,8 @@ func (wc *WorkflowComposer) composeTaskTemplate(groupIndex int, group *workloads
 			wc.fc.CopyString(convutils.Ref(groupName(group)), &template.Metadata.Labels, composer.StringToMapString, workflowGroupLabel),
 			wc.fc.CopyString(&name, &template.Metadata.Labels, composer.StringToMapString, workflowTaskLabel),
 			wc.fc.ComposeAnnotations(task.Annotations, &template.Metadata.Annotations, composer.MapToMapString, nil),
+			// After the task's annotations, so that the task can't leave its group's PodGroup.
+			wc.composeJoinPodGroup(group, &template.Metadata.Annotations),
 
 			wc.fc.CopyString(task.Image.Get(), &container.Image, composer.StringToString, nil),
 			wc.fc.CopyString(composer.EnumToString(task.ImagePullPolicy.Get()), &container.ImagePullPolicy, composer.StringToString, nil),
@@ -219,6 +259,8 @@ func (wc *WorkflowComposer) composeTaskTemplate(groupIndex int, group *workloads
 			// After the task's environment variables, so that a variable that the task sets itself is kept.
 			wc.fc.ComposeHomeDirEnvVar(task.CreateHomeDir.Get(), &container.Env, composer.EnvVarsToK8sEnv, nil),
 			wc.composeWorkflowIdEnvVar(&container.Env, composer.EnvVarsToK8sEnv, nil),
+			wc.composeGroupHostsEnvVars(group, name, &container.Env, composer.EnvVarsToK8sEnv, nil),
+			wc.composeGroupHostname(group, name, &patch),
 			wc.fc.CopyString(task.WorkingDir.Get(), &container.WorkingDir, composer.StringToString, nil),
 			wc.fc.CopyBoolean(task.Stdin.Get(), &container.Stdin, composer.BoolToBool, nil),
 			wc.fc.CopyBoolean(task.Tty.Get(), &container.TTY, composer.BoolToBool, nil),
@@ -242,8 +284,20 @@ func (wc *WorkflowComposer) composeTaskTemplate(groupIndex int, group *workloads
 		runner.Batch(
 			wc.composeTaskStorage(task.Storage.Get(), task.CreateHomeDir.Get(), template),
 			wc.composeStorageRefs(group, task, profiles, template),
+			wc.fc.ComposeWorkflowWrapper(wrapperExitCodeOptions(group, task), template, workflowWrapperToTemplate, nil),
 			wc.composePodSpecPatch(&patch, &template.PodSpecPatch, podSpecPatchToString, nil),
 		)
+		// A group of several tasks will restart as a whole, so its tasks can't have a retry, and the validation rejects
+		// one, except in the leader's other tasks, which the wrapper retries. Only the task of a single-task group
+		// retries on its own.
+		if len(group.Tasks) == 1 {
+			runner.Run(wc.composeTaskRetry(task.Retry.Get(), template, taskRetryToTemplate, nil))
+		}
+		// Argo stops a daemon once the tasks of its DAG that aren't daemons end, which in a group with a leader is the
+		// leader.
+		if followsLeader(group, task) {
+			runner.Run(wc.fc.CopyBoolean(convutils.Ref(true), &template.Daemon, composer.BoolToBool, nil))
+		}
 		if err := runner.Error(); err != nil {
 			return workloadsApi.NewError(err.Code, fmt.Sprintf("group '%s', task '%s': %s", groupName(group), name, err.Message))
 		}
@@ -261,6 +315,17 @@ func (wc *WorkflowComposer) composeWorkflowIdEnvVar(target any, setter composer.
 			ValueType: composer.EnvValuePodFieldRef,
 			ValueFrom: fmt.Sprintf("metadata.labels['%s']", commonconstants.TopOwnerWorkloadIdLabel),
 		}}, target, cookie)
+	}
+}
+
+// composeTaskRetry composes the task's retry. A task without a retry, or with a limit of 0, isn't retried.
+func (wc *WorkflowComposer) composeTaskRetry(src *workloadsApi.TaskRetry, target any, setter fnTaskRetrySetter, cookie any,
+) func() *workloadsApi.Error {
+	return func() *workloadsApi.Error {
+		if src == nil || src.GetLimit() == 0 {
+			return nil
+		}
+		return setter(src, target, cookie)
 	}
 }
 
@@ -310,4 +375,38 @@ func groupDependencies(group *workloadsApi.WorkflowGroupsInner, mainDAGTaskNames
 		}
 	}
 	return dependencies
+}
+
+// wrapperExitCodeOptions are the wrapper's options for the task's exit codes: those that end the task as succeeded, and
+// those that retry it. The wrapper retries the leader's other tasks itself, in their containers, since Argo doesn't
+// retry a daemon, so they also get their number of retries, 0 without a retry.
+func wrapperExitCodeOptions(group *workloadsApi.WorkflowGroupsInner, task *workloadsApi.WorkflowTask) []string {
+	var options []string
+	retry := task.GetRetry()
+	if len(task.SuccessExitCodes) > 0 {
+		options = append(options, "--complete", exitCodeRanges(task.SuccessExitCodes))
+	}
+	if len(retry.OnExitCodes) > 0 {
+		options = append(options, "--reschedule", exitCodeRanges(retry.OnExitCodes))
+	}
+	if followsLeader(group, task) {
+		options = append(options, "--retries", strconv.Itoa(int(retry.GetLimit())))
+	}
+	return options
+}
+
+// followsLeader is whether the task is one of the other tasks of a group with a leader, which end once the leader ends:
+// Argo's daemons, whose results don't change the group's.
+func followsLeader(group *workloadsApi.WorkflowGroupsInner, task *workloadsApi.WorkflowTask) bool {
+	leader := convutils.Deref(group.Leader.Get(), "")
+	return leader != "" && leader != taskName(group, task)
+}
+
+// exitCodeRanges are the ranges as the wrapper takes them, separated by commas, such as "0-2,5-5".
+func exitCodeRanges(ranges []workloadsApi.TaskExitCodeRange) string {
+	items := make([]string, len(ranges))
+	for index := range ranges {
+		items[index] = fmt.Sprintf("%d-%d", ranges[index].GetFrom(), ranges[index].GetTo())
+	}
+	return strings.Join(items, ",")
 }
