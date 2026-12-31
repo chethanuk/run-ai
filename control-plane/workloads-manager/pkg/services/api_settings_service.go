@@ -82,6 +82,9 @@ func (s *SettingsService) UpdateWorkloadsSettingByKey(ctx context.Context, key a
 
 	err := s.settingsManager.UpdateSettingByKey(ctx, key, *requestedTenantId, value)
 	if err != nil {
+		if errors.Is(err, settings.ErrEnabledRequired) {
+			return api.Response(http.StatusBadRequest, nil), err
+		}
 		return api.Response(http.StatusInternalServerError, nil), errors.New(err.Error())
 	}
 

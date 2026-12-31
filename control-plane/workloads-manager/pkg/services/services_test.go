@@ -18,6 +18,7 @@ import (
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/logging"
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/runaidb"
 	setting_pkg "github.com/dsx-ai-factory/run-ai/runai-common-packages/setting"
+	"github.com/dsx-ai-factory/run-ai/runai-common-packages/setting/manager"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 )
@@ -25,6 +26,10 @@ import (
 const DB_SCHEMA_FOR_TEST = "workloads_manager"
 
 var authMock = auth.NewSimpleMockAuthService()
+
+// suiteSettingsManager is the global settings manager for the suite; specs that
+// swap it restore this exact instance.
+var suiteSettingsManager setting_pkg.SettingsManager
 
 func TestCrud(t *testing.T) {
 	RegisterFailHandler(Fail)
@@ -63,7 +68,10 @@ func TestCrud(t *testing.T) {
 		t.Fatalf("runaidb ping failed: %v", err)
 	}
 
+	// Init consumes the package's sync.Once so later Init calls in specs are no-ops.
 	setting_pkg.Init(nil, nil)
+	suiteSettingsManager = manager.NewManager(nil, nil)
+	setting_pkg.SetMock(suiteSettingsManager)
 	if err := setting_pkg.Register[*settings.YamlSubmission](); err != nil {
 		t.Fatalf("failed to register yaml submission setting: %v", err)
 	}
