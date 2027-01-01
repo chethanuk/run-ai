@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/dsx-ai-factory/run-ai/runai-application-packages/queryapi"
@@ -20,6 +21,7 @@ import (
 	openapi "github.com/dsx-ai-factory/run-ai/control-plane/authorization/pkg/client/generated"
 	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/pkg/database/models"
 	"github.com/dsx-ai-factory/run-ai/runai-application-packages/dbmodels"
+	telemetry "github.com/dsx-ai-factory/run-ai/runai-application-packages/telemetry"
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/cache/v2"
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/logging"
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/runaictx"
@@ -970,4 +972,96 @@ func GetDepartmentsByClusters(ctx context.Context, tenantId string, clusterIds [
 	}
 
 	return departments, nil
+}
+
+// GetDepartmentResourcesTelemetry sums department telemetry over the given filters.
+// Quota columns read the departments' own resources rows. Each department total is computed the way
+// department_status_view computes it (migration 02240001_performance_refactor_views, resources_agg):
+// any NULL row makes it NULL, else any -1 row makes it -1, else the sum, with memory converted to MB and
+// rounded per department. The department totals are then combined with the same precedence.
+// Allocation columns sum the resources rows of the departments' live child projects in the same tenant and cluster.
+func GetDepartmentResourcesTelemetry(
+	ctx context.Context,
+	column string,
+	isAllocation bool,
+	tenantId string,
+	permittedScopes *openapi.PermittedScopes,
+	clusterId string,
+	nodepoolName string,
+	departmentId string,
+	groupBy [][]string,
+) (*[]telemetry.TelemetryGroupValue, error) {
+	telemetryGroupValues := []telemetry.TelemetryGroupValue{}
+
+	selectPhrase := ""
+	var groupColumns []string
+	for i, groups := range groupBy {
+		selectPhrase = fmt.Sprintf("%s, %s as group%d_main_value", selectPhrase, groups[0], i+1)
+		groupColumns = append(groupColumns, groups[0])
+		if len(groups) > 1 {
+			selectPhrase = fmt.Sprintf("%s, %s as group%d_secondary_value", selectPhrase, groups[1], i+1)
+			groupColumns = append(groupColumns, groups[1])
+		}
+	}
+
+	where := "d.tenant_id = ? AND d.deleted_at IS NULL"
+	args := []any{tenantId}
+	if clusterId != "" {
+		where += " AND d.cluster_id = ?"
+		args = append(args, clusterId)
+	}
+	if nodepoolName != "" {
+		where += " AND r.node_pool_name = ?"
+		args = append(args, nodepoolName)
+	}
+	if departmentId != "" {
+		where += " AND d.id = ?"
+		args = append(args, departmentId)
+	}
+	deptScopeFilter, _ := buildNodepoolRankingScopeFilters(tenantId, permittedScopes)
+	where += " " + deptScopeFilter
+
+	var rawSQL string
+	if isAllocation {
+		rawSQL = fmt.Sprintf(`SELECT SUM(r.%s) as data%s FROM department d
+			JOIN project p ON p.parent_id = d.id AND p.tenant_id = d.tenant_id AND p.cluster_id = d.cluster_id AND p.deleted_at IS NULL
+			JOIN resources r ON r.org_unit_data_id = p.org_unit_data_id AND r.deleted_at IS NULL
+			WHERE %s`, column, selectPhrase, where)
+	} else {
+		sum := fmt.Sprintf("SUM(r.%s)", column)
+		if column == "memory_deserved" {
+			sum = `ROUND(SUM(r.memory_deserved *
+				CASE
+					WHEN r.memory_units IS NULL OR r.memory_units = 'Mib' THEN 1.048576
+					WHEN r.memory_units = 'GB' OR r.memory_units = 'Gb' THEN 1000.0
+					ELSE 1.0
+				END), 3)`
+		}
+		// The inner query is aliased d so the group columns (d.cluster_id) resolve in both levels.
+		// Inner join on purpose: a department without resources rows has no quota and contributes nothing to totals.
+		// The view's LEFT JOIN would give it a NULL total, and NULL precedence would then blank the whole cluster total.
+		rawSQL = fmt.Sprintf(`SELECT %[1]s as data%[2]s FROM (
+			SELECT d.id, d.cluster_id, %[3]s AS total FROM department d
+			JOIN resources r ON r.org_unit_data_id = d.org_unit_data_id AND r.deleted_at IS NULL
+			WHERE %[4]s
+			GROUP BY d.id, d.cluster_id) d`,
+			quotaPrecedence("d.total", "SUM(d.total)"), selectPhrase, quotaPrecedence("r."+column, sum), where)
+	}
+	if len(groupColumns) > 0 {
+		rawSQL += " GROUP BY " + strings.Join(groupColumns, ", ")
+	}
+	if _, err := runaidb.DB().WithContext(ctx).Raw(rawSQL, args...).Scan(&telemetryGroupValues); err != nil {
+		return &telemetryGroupValues, err
+	}
+
+	return &telemetryGroupValues, nil
+}
+
+// quotaPrecedence mirrors department_status_view: NULL beats unlimited (-1), which beats the sum.
+func quotaPrecedence(value, sum string) string {
+	return fmt.Sprintf(`CASE
+		WHEN COUNT(*) FILTER (WHERE %[1]s IS NULL) > 0 THEN NULL
+		WHEN COUNT(*) FILTER (WHERE %[1]s = -1) > 0 THEN -1
+		ELSE %[2]s
+	END`, value, sum)
 }

@@ -12,8 +12,10 @@ import (
 	"reflect"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/cache/v2"
 	"k8s.io/utils/ptr"
@@ -36,6 +38,7 @@ import (
 	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/generated/pkg/api"
 	"github.com/dsx-ai-factory/run-ai/runai-application-packages/convutils"
 	"github.com/dsx-ai-factory/run-ai/runai-application-packages/queryapi"
+	telemetry "github.com/dsx-ai-factory/run-ai/runai-application-packages/telemetry"
 	"github.com/dsx-ai-factory/run-ai/runai-common-packages/runaictx"
 
 	"github.com/dsx-ai-factory/run-ai/control-plane/org-unit-service/pkg/database/dao"
@@ -613,7 +616,89 @@ func (s *DepartmentApiService) GetDepartmentsTelemetry(
 	departmentId string,
 	groupBy []string,
 ) (api.ImplResponse, error) {
-	panic("implement me")
+	modelGroupBy, err := telemetry.GetModelGroupBy(groupBy, map[string][]string{"CLUSTER_ID": {"d.cluster_id"}})
+	if err != nil {
+		return telemetryBadRequest(err, fmt.Sprintf("groupBy %v invalid", groupBy)), nil
+	}
+	// Reject malformed ids here; an out-of-range departmentId would otherwise reach Postgres and fail as a 500.
+	if departmentId != "" {
+		if _, err := strconv.ParseInt(departmentId, 10, 64); err != nil {
+			return telemetryBadRequest(err, fmt.Sprintf("departmentId %v invalid", departmentId)), nil
+		}
+	}
+	if clusterId != "" {
+		// Validate first: uuid.Parse strips any 38-byte wrapper without checking that it is braces.
+		if err := uuid.Validate(clusterId); err != nil {
+			return telemetryBadRequest(err, fmt.Sprintf("clusterId %v invalid", clusterId)), nil
+		}
+		parsed, err := uuid.Parse(clusterId)
+		if err != nil {
+			return telemetryBadRequest(err, fmt.Sprintf("clusterId %v invalid", clusterId)), nil
+		}
+		// uuid.Parse accepts forms Postgres rejects (urn:uuid:...), so bind the canonical form.
+		clusterId = parsed.String()
+	}
+	// Postgres TEXT rejects NUL and invalid UTF-8 with an error that would surface as a 500.
+	if !utf8.ValidString(nodepoolName) || strings.ContainsRune(nodepoolName, 0) {
+		return telemetryBadRequest(fmt.Errorf("nodepoolName must be valid UTF-8 without NUL"), "nodepoolName invalid"), nil
+	}
+
+	tenantId, err := services.ParseTenantId(ctx)
+	if err != nil {
+		errResponse := services.HandleError(err, http.StatusBadRequest, "tenantId invalid")
+		return errResponse, nil
+	}
+
+	// Departments are organizational resources: authorization always supplies scopes for them (nil only for
+	// global resources), and the DAO reads nil as "no restriction", so a missing result must fail closed.
+	permittedScopes, err := auth_client.ParsePermittedScopes(ctx)
+	if err != nil || permittedScopes == nil {
+		return services.HandleApiError(api.Error{Code: http.StatusServiceUnavailable, Message: "permitted scopes missing from request context"}), nil
+	}
+
+	timestamp := time.Now()
+	column, isAllocation, err := getTelemetryColumn(telemetryType)
+	if err != nil {
+		return telemetryBadRequest(err, fmt.Sprintf("telemetry type %v invalid", telemetryType)), nil
+	}
+	telemetryGroups, daoErr := dao.GetDepartmentResourcesTelemetry(ctx, column, isAllocation, *tenantId, permittedScopes, clusterId, nodepoolName, departmentId, modelGroupBy)
+	if daoErr != nil {
+		errResponse := services.HandleDbError(ctx, daoErr, fmt.Sprintf("Failed to get department telemetry %v", telemetryType))
+		return errResponse, nil
+	}
+	return api.Response(http.StatusOK, services.TelemetryGroupsToApi(string(telemetryType), timestamp, *telemetryGroups, groupBy)), nil
+}
+
+// telemetryBadRequest builds a 400 without services.HandleError, whose error loader turns any error text
+// containing "record not found" into a 404; these errors echo caller input.
+func telemetryBadRequest(err error, message string) api.ImplResponse {
+	return services.HandleApiError(api.Error{Code: http.StatusBadRequest, Message: message, Details: err.Error()})
+}
+
+// getTelemetryColumn maps a telemetry type to its resources column and whether it is summed over child projects.
+func getTelemetryColumn(telemetryType api.OrgUnitTelemetryType) (string, bool, error) {
+	switch telemetryType {
+	case api.ORGUNITTELEMETRYTYPE_GPU_QUOTA:
+		return "gpu_deserved", false, nil
+	case api.ORGUNITTELEMETRYTYPE_CPU_QUOTA:
+		return "cpu_deserved", false, nil
+	case api.ORGUNITTELEMETRYTYPE_MEMORY_QUOTA:
+		return "memory_deserved", false, nil
+	case api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION:
+		return "allocated_gpu", true, nil
+	case api.ORGUNITTELEMETRYTYPE_CPU_ALLOCATION:
+		return "allocated_cpu", true, nil
+	case api.ORGUNITTELEMETRYTYPE_MEMORY_ALLOCATION:
+		return "allocated_memory", true, nil
+	case api.ORGUNITTELEMETRYTYPE_GPU_ALLOCATION_NON_PREEMPTIBLE:
+		return "allocated_non_preemptible_gpu", true, nil
+	case api.ORGUNITTELEMETRYTYPE_CPU_ALLOCATION_NON_PREEMPTIBLE:
+		return "allocated_non_preemptible_cpu", true, nil
+	case api.ORGUNITTELEMETRYTYPE_MEMORY_ALLOCATION_NON_PREEMPTIBLE:
+		return "allocated_non_preemptible_memory", true, nil
+	default:
+		return "", false, fmt.Errorf("telemetry type %s invalid", telemetryType)
+	}
 }
 
 func (s *DepartmentApiService) GetDepartmentMetrics(
